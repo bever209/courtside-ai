@@ -84,7 +84,7 @@ rules:
   - name: tg_team_minutes_valid
     category: range
     severity: warn
-    description: Team minutes are 240 plus 25 per overtime period
+    description: Team minutes are 240 plus 25 per overtime period (bad values are repaired from the opponent's row in core.team_games)
     sql: |
       SELECT game_id, team_abbr, min FROM raw.team_games
       WHERE min < 240 OR (CAST(min AS INTEGER) - 240) % 25 <> 0

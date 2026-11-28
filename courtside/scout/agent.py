@@ -2,7 +2,7 @@
 
     scout_coordinator  (root agent: routes the question, writes the final answer)
       |- stats_analyst    text-to-SQL over the warehouse      [describe_schema, run_sql, find_player]
-      |- matchup_analyst  start/sit and game outlooks         [player_recent_form, matchup_report, predict_game, find_player]
+      |- matchup_analyst  start/sit and game outlooks         [player_recent_form, matchup_report, predict_game, todays_games]
       |- news_scout       injuries and lineup news            [google_search]
       `- data_quality_summary tool (StatGuard results)
 
@@ -43,6 +43,7 @@ Schema:
 MATCHUP_INSTRUCTION = """You are the matchup analyst. You answer fantasy start/sit questions and game outlooks.
 - For a player: call player_recent_form, and matchup_report if an opponent is known.
 - For a game: call predict_game(home_team, away_team) with team abbreviations like 'BOS'.
+- For tonight's games or a date's schedule: call todays_games(date).
 - Compare the evidence (recent fantasy average and trend, defense rank, model win probability) and give a clear
   recommendation with the 2-3 numbers that drove it. Say how confident you are.
 """
@@ -77,7 +78,8 @@ def build_agents(model: str | None = None) -> Agent:
         name="matchup_analyst", model=model,
         description="Start/sit recommendations, player matchups, and game win probabilities.",
         instruction=MATCHUP_INSTRUCTION,
-        tools=[tools.find_player, tools.player_recent_form, tools.matchup_report, tools.predict_game],
+        tools=[tools.find_player, tools.player_recent_form, tools.matchup_report, tools.predict_game,
+               tools.todays_games],
     )
     news = Agent(
         name="news_scout", model=model,

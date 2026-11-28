@@ -50,6 +50,29 @@ class MarginModel:
         return np.column_stack([1 - p, p])
 
 
+class EnsembleModel:
+    """Experimental: average of the margin model (v2) and a logistic model on the same features.
+
+    In testing it always landed between the two (within 0.002 Brier), so v2 stays the main model.
+    """
+
+    def __init__(self):
+        self.margin = MarginModel()
+        self.logit = make_model()
+
+    def fit(self, X, margin):
+        self.margin.fit(X, margin)
+        self.logit.fit(X, (np.asarray(margin) > 0).astype(int))
+        return self
+
+    def predict_margin(self, X) -> np.ndarray:
+        return self.margin.predict_margin(X)
+
+    def predict_proba(self, X) -> np.ndarray:
+        p = 0.5 * self.margin.predict_proba(X)[:, 1] + 0.5 * self.logit.predict_proba(X)[:, 1]
+        return np.column_stack([1 - p, p])
+
+
 @dataclass
 class BacktestResult:
     predictions: pd.DataFrame  # one row per game per model
@@ -144,35 +167,67 @@ FROM core.team_games WHERE season = (SELECT max(season) FROM core.games) GROUP B
 """
 
 
-def predict_matchup(con: duckdb.DuckDBPyConnection, home: str, away: str) -> dict:
-    """Win probability and projected margin for a game today, assuming both teams are at full strength."""
-    home, away = home.upper(), away.upper()
-    df = features.load(con)
-    model = MarginModel().fit(df[features.FEATURES], df["margin"])
-    form = con.execute(CURRENT_FORM_SQL).df().set_index("team_abbr")
-    elos = con.execute("SELECT team_abbr, elo FROM mart.elo_latest").df().set_index("team_abbr")["elo"]
-    full = con.execute(FULL_STRENGTH_SQL).df().set_index("team_abbr")["full_value"]
-    season = con.execute(SEASON_NET_SQL).df().set_index("team_abbr")
-    for t in (home, away):
-        if t not in form.index or t not in elos.index:
-            raise ValueError(f"unknown team abbreviation: {t}")
-    h, a = form.loc[home], form.loc[away]
-    shrunk = lambda t: float(season.loc[t, "net"] * season.loc[t, "n"] / (season.loc[t, "n"] + 8)) if t in season.index else 0.0
-    x = pd.DataFrame([{
-        "elo_diff": elos[home] - elos[away] + elo.HOME_ADV,
-        "net_rtg_diff": h.net_rtg - a.net_rtg, "off_rtg_diff": h.off_rtg - a.off_rtg,
-        "def_rtg_diff": a.def_rtg - h.def_rtg, "rest_diff": 0, "home_b2b": 0, "away_b2b": 0,
-        "win_pct_diff": (h.win_pct or 0.5) - (a.win_pct or 0.5),
-        "net_rtg_std_diff": shrunk(home) - shrunk(away),
-        "avail_share_diff": 0.0,
-        "avail_value_diff": float(full.get(home, 0) - full.get(away, 0)),
-    }])[features.FEATURES]
-    p = float(model.predict_proba(x)[0, 1])
-    return {
-        "home": home, "away": away, "p_home_win": round(p, 3),
-        "projected_margin": round(float(model.predict_margin(x)[0]), 1),
-        "p_elo_only": round(float(elo.expected(elos[home] + elo.HOME_ADV, elos[away])), 3),
-        "home_elo": round(float(elos[home])), "away_elo": round(float(elos[away])),
-        "home_net_rtg_l10": round(float(h.net_rtg), 1), "away_net_rtg_l10": round(float(a.net_rtg), 1),
-        "note": "Assumes both teams at full strength with normal rest; check injury news.",
-    }
+class Forecaster:
+    """Fit once on all games, then predict any number of matchups (used by the CLI, slate, and agents)."""
+
+    def __init__(self, con: duckdb.DuckDBPyConnection):
+        df = features.load(con)
+        self.model = MarginModel().fit(df[features.FEATURES], df["margin"])
+        self.form = con.execute(CURRENT_FORM_SQL).df().set_index("team_abbr")
+        self.elos = con.execute("SELECT team_abbr, elo FROM mart.elo_latest").df().set_index("team_abbr")["elo"]
+        self.full = con.execute(FULL_STRENGTH_SQL).df().set_index("team_abbr")["full_value"]
+        self.season = con.execute(SEASON_NET_SQL).df().set_index("team_abbr")
+        self.last_game = con.execute(
+            "SELECT team_abbr, max(game_date) AS d FROM core.team_games GROUP BY 1").df().set_index("team_abbr")["d"]
+
+    def _rest(self, team: str, game_date) -> int | None:
+        if game_date is None or team not in self.last_game.index:
+            return None
+        return (pd.Timestamp(game_date) - pd.Timestamp(self.last_game[team])).days
+
+    def predict(self, home: str, away: str, game_date=None, neutral: bool = False) -> dict:
+        home, away = home.upper(), away.upper()
+        for t in (home, away):
+            if t not in self.form.index or t not in self.elos.index:
+                raise ValueError(f"unknown team abbreviation: {t}")
+        h, a = self.form.loc[home], self.form.loc[away]
+        shrunk = lambda t: (float(self.season.loc[t, "net"] * self.season.loc[t, "n"] / (self.season.loc[t, "n"] + 8))
+                            if t in self.season.index else 0.0)
+        rh, ra = self._rest(home, game_date), self._rest(away, game_date)
+        x = pd.DataFrame([{
+            "elo_diff": self.elos[home] - self.elos[away] + (0 if neutral else elo.HOME_ADV),
+            "net_rtg_diff": h.net_rtg - a.net_rtg, "off_rtg_diff": h.off_rtg - a.off_rtg,
+            "def_rtg_diff": a.def_rtg - h.def_rtg,
+            "rest_diff": min(rh if rh is not None else 3, 4) - min(ra if ra is not None else 3, 4),
+            "home_b2b": int(rh == 1), "away_b2b": int(ra == 1),
+            "win_pct_diff": (h.win_pct or 0.5) - (a.win_pct or 0.5),
+            "net_rtg_std_diff": shrunk(home) - shrunk(away),
+            "avail_share_diff": 0.0,
+            "avail_value_diff": float(self.full.get(home, 0) - self.full.get(away, 0)),
+        }])[features.FEATURES]
+        p = float(self.model.predict_proba(x)[0, 1])
+        return {
+            "home": home, "away": away, "p_home_win": round(p, 3),
+            "projected_margin": round(float(self.model.predict_margin(x)[0]), 1),
+            "p_elo_only": round(float(elo.expected(self.elos[home] + (0 if neutral else elo.HOME_ADV), self.elos[away])), 3),
+            "home_elo": round(float(self.elos[home])), "away_elo": round(float(self.elos[away])),
+            "home_net_rtg_l10": round(float(h.net_rtg), 1), "away_net_rtg_l10": round(float(a.net_rtg), 1),
+            "home_rest_days": rh, "away_rest_days": ra,
+            "note": "Assumes both teams at full strength; check injury news.",
+        }
+
+
+_CACHE: dict = {}
+
+
+def get_forecaster(con: duckdb.DuckDBPyConnection) -> Forecaster:
+    """Cached Forecaster, rebuilt only when the data changes (new games or a new validation run)."""
+    key = con.execute("SELECT count(*), max(game_date) FROM core.games").fetchone()
+    if _CACHE.get("key") != key:
+        _CACHE.update(key=key, fc=Forecaster(con))
+    return _CACHE["fc"]
+
+
+def predict_matchup(con: duckdb.DuckDBPyConnection, home: str, away: str, game_date=None) -> dict:
+    """Win probability and projected margin for HOME vs AWAY (today, or on game_date for real rest days)."""
+    return get_forecaster(con).predict(home, away, game_date)

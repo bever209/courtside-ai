@@ -8,6 +8,7 @@ Responses are cached as parquet in data/cache so re-runs don't hit the API.
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 from pathlib import Path
 
@@ -31,10 +32,17 @@ def _cache_dir() -> Path:
     return d
 
 
+def season_finished(season: str, today: dt.date | None = None) -> bool:
+    """A season like '2025-26' is finished once July of its second year arrives."""
+    today = today or dt.date.today()
+    return today >= dt.date(int(season[:4]) + 1, 7, 1)
+
+
 def _fetch(season: str, kind: str, season_type: str, use_cache: bool, retries: int = 3) -> pd.DataFrame:
     from nba_api.stats.endpoints import leaguegamelog
 
     cache = _cache_dir() / f"gamelog_{kind}_{season}_{season_type.replace(' ', '')}.parquet"
+    use_cache = use_cache and season_finished(season)  # never serve a stale in-progress season
     if use_cache and cache.exists():
         return pd.read_parquet(cache)
     last_err: Exception | None = None

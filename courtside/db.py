@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS ops.quarantine (
     run_id VARCHAR, game_id VARCHAR, rule VARCHAR
 );
 
+CREATE TABLE IF NOT EXISTS ops.live_picks (
+    game_date DATE, game_id VARCHAR, home_team VARCHAR, away_team VARCHAR,
+    p_home_win DOUBLE, projected_margin DOUBLE, made_at TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS ops.predictions (
     game_id VARCHAR, game_date DATE, season VARCHAR,
     home_team VARCHAR, away_team VARCHAR, model VARCHAR,
