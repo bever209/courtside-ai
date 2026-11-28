@@ -14,28 +14,37 @@ Courtside AI is three connected projects that share one SQL warehouse:
 
 ---
 
-## Results on real NBA data (2023-24 + 2024-25 regular seasons)
+## Results on real NBA data (2021-22 through 2024-25 regular seasons)
 
-Data: 52,707 player box-score rows and 4,920 team-game rows from two separate `stats.nba.com` endpoints.
+Data: 104,640 player box-score rows and 9,840 team-game rows from two separate `stats.nba.com` endpoints.
 
 **StatGuard**
 
-- 21 rules over 57,627 rows: **0 errors, 3 warning types**.
+- 21 rules over 114,480 rows: **0 errors, 3 warning types**.
 - Error injection (8 corruption types × 5 games): **100% recall (40/40), 0 false positives** across 2,450 clean games.
 - Real things it found in NBA data:
   - **5 neutral-site games** where the NBA lists both teams as away: the Mexico City game (WAS–MIA), the two Paris games (IND–SAS), and the NBA Cup semifinals in Las Vegas. These were first quarantined by a strict home/away rule; they are now recognised as neutral-site games, and Elo applies no home-court advantage to them.
   - **Team turnovers:** the team game log counts team turnovers (e.g. shot-clock violations) that no player is charged with, so team TOV exceeds the player sum in about half of games. The cross-source rule checks `team TOV ≥ player TOV` instead of equality.
   - **3 games** where player minutes add up to 244 instead of 240, and **2 games** where player plus-minus doesn't add up to 5× the team margin. These are real inconsistencies between the NBA's own endpoints.
 
-**Game Forecaster** (walk-forward, retrained weekly, 2,267 games predicted)
+**Game Forecaster**: every candidate is retrained weekly and scored on the *same* 2,460 games (2023-24 and 2024-25), training on all earlier games (`courtside experiment`).
 
 | Model | Accuracy | Brier score | Log loss |
 | --- | --- | --- | --- |
-| Logistic regression (Elo + rolling form + rest) | **65.9%** | **0.211** | **0.610** |
-| Elo only | 65.2% | 0.217 | 0.624 |
-| Home team always wins | 54.4% | 0.248 | 0.690 |
+| **v2: margin model + availability + season-to-date rating** | **68.2%** | **0.206** | **0.598** |
+| Logistic, all features | 67.2% | 0.206 | 0.598 |
+| v1: logistic on Elo + rolling form + rest | 66.4% | 0.210 | 0.606 |
+| Gradient boosting, all features | 67.2% | 0.211 | 0.611 |
+| Elo only | 65.5% | 0.212 | 0.610 |
 
-The model is well calibrated: games it gives 80–90% are won 81% of the time.
+What moved the needle, from v1 to v2:
+
+1. **Player availability (+1.0 pt accuracy):** each team's value is the sum of its active players' season-to-date game scores, compared with the team's healthy top-9. This captures injuries and rest (on the final day of 2024-25, several teams played with under 50% of their usual talent). Player values use only earlier games; which players suit up is treated as known at tip-off, since lineups and injury reports are public.
+2. **Predicting the margin instead of win/loss (+0.8 pt):** ridge regression on the final point margin, turned into a probability with a normal CDF. The margin carries more information than a binary result.
+3. **More history and tuned Elo:** four seasons instead of two, and home-court advantage tuned from 100 to 60 Elo points. The classic 100 overstates today's home edge (home teams win about 54%).
+4. **Gradient boosting did not beat the linear models**, which is expected with about 5,000 games and a mostly linear signal.
+
+The model is well calibrated: across all 4,722 backtested games, games it gives 70–80% are won 77% of the time.
 
 **Courtside Scout:** run `courtside eval` with a Gemini key to score the stats agent on the 20-question text-to-SQL benchmark (execution accuracy).
 
@@ -80,6 +89,7 @@ courtside eval                 # text-to-SQL benchmark
 | `courtside validate [--explain]` | Run StatGuard, quarantine bad games, rebuild core/mart tables; `--explain` asks Gemini why rules failed |
 | `courtside inject [--per-type N]` | Plant known errors in a copy of the data and report StatGuard's catch rate |
 | `courtside backtest` | Walk-forward backtest vs baselines, with calibration |
+| `courtside experiment` | Compare feature sets and models on identical test games |
 | `courtside predict HOME AWAY` | Win probability for a matchup, e.g. `courtside predict BOS NYK` |
 | `courtside report [--out FILE]` | Weekly model recap (Gemini, with a template fallback) |
 | `courtside ask "..."` | Ask the multi-agent Scout |
@@ -128,9 +138,10 @@ scout_coordinator  (root agent: routes the question, writes the answer)
 
 ### Game Forecaster
 
-- **Elo:** FiveThirtyEight-style, with K = 20, home court = 100, a margin-of-victory multiplier, 25% regression to the mean between seasons, and no home bonus at neutral sites.
-- **Features (SQL):** Elo difference, 10-game rolling offensive/defensive/net rating, rest days, back-to-backs, win %. Window frames end one game early (`ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING`), so no game sees its own result. A test checks this.
-- **Backtest:** walk forward one week at a time, training on all earlier games. Compared against Elo-only and home-team baselines using accuracy, Brier score, log loss and calibration.
+- **Elo:** FiveThirtyEight-style, with K = 20, home court = 60 (tuned), a margin-of-victory multiplier, 25% regression to the mean between seasons, and no home bonus at neutral sites.
+- **Features (SQL):** Elo difference, 10-game rolling offensive/defensive/net rating, season-to-date net rating (shrunk for small samples), rest days, back-to-backs, win %, and **player availability** (`mart.player_value`, `mart.team_availability`). Window frames end one game early (`... AND 1 PRECEDING`), so no game sees its own result. Tests check this.
+- **Main model (v2):** ridge regression on point margin, with P(home win) = Φ(margin / σ). v1 (logistic), Elo-only and home-team baselines are kept for comparison.
+- **Backtest:** walk forward one week at a time, training on all earlier games, scored with accuracy, Brier score, log loss and calibration.
 
 ---
 
@@ -145,7 +156,7 @@ courtside/
   scout/       agent.py, tools.py, sql_guard.py, chat.py, evaluate.py, eval_questions.yaml
 agents/courtside_scout/   ADK entry point (`adk web agents`)
 dashboard/app.py          Streamlit
-tests/                    42 tests on synthetic data (no network or API key)
+tests/                    45 tests on synthetic data (no network or API key)
 ```
 
 ## Testing
@@ -163,6 +174,7 @@ This project was built with AI pair-programming (vibe coding) for scaffolding, b
 ## Ideas for next steps
 
 - Move the warehouse to **BigQuery** and deploy Scout on **Vertex AI Agent Engine**.
+- Add an injury-report feed so availability is known before lineups are announced.
 - Add player positions so matchup analysis can use fantasy points allowed *by position*.
 - Schedule a daily in-season refresh with freshness checks and alerts.
 - Add play-by-play data for lineup-level analysis.

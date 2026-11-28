@@ -82,7 +82,18 @@ def backtest():
     with db.session() as con:
         res = model.backtest(con)
     _table(res.metrics, "Walk-forward backtest (lower Brier / log loss is better)")
-    _table(res.calibration, "Calibration: logistic model")
+    _table(res.calibration, "Calibration: margin_v2 (main model)")
+
+
+@app.command()
+def experiment():
+    """Compare feature sets and models on the same walk-forward test games (last two seasons)."""
+    from courtside.forecaster import experiments
+
+    with db.session() as con:
+        with console.status("Running experiments (retrains weekly for every candidate)..."):
+            df = experiments.compare(con)
+    _table(df, "Model experiments: same test games for every candidate")
 
 
 @app.command()
@@ -92,7 +103,8 @@ def predict(home: str, away: str):
 
     with db.session(read_only=True) as con:
         r = model.predict_matchup(con, home, away)
-    console.print(f"[bold]{r['away']} @ {r['home']}[/bold]: home win probability {r['p_home_win']:.0%} "
+    console.print(f"[bold]{r['away']} @ {r['home']}[/bold]: home win probability {r['p_home_win']:.0%}, "
+                  f"projected margin {r['projected_margin']:+.1f} "
                   f"(Elo only {r['p_elo_only']:.0%}; Elo {r['home_elo']} vs {r['away_elo']})")
 
 

@@ -14,7 +14,7 @@ SELECT game_date, home_team, away_team, p_home_win, home_won,
        (p_home_win > 0.5) = home_won AS correct,
        abs(p_home_win - CASE WHEN home_won THEN 1 ELSE 0 END) AS miss_size
 FROM ops.predictions
-WHERE model = 'logistic' AND game_date > ?::DATE - INTERVAL 7 DAY AND game_date <= ?::DATE
+WHERE model = 'margin_v2' AND game_date > ?::DATE - INTERVAL 7 DAY AND game_date <= ?::DATE
 ORDER BY game_date
 """
 
