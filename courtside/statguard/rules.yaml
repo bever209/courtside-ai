@@ -1,0 +1,218 @@
+# StatGuard validation rules.
+#
+# Each rule is a SQL query that returns the rows that BREAK the rule
+# (zero rows = pass). If the query returns a `game_id` column, failing games
+# are quarantined when severity is `error`, so they never reach core.* tables.
+#
+# severity: error -> quarantines the game | warn -> reported only
+
+rules:
+  # ---------------- Uniqueness and keys ----------------
+  - name: pb_unique_player_game
+    category: uniqueness
+    severity: error
+    description: One box-score row per player per game
+    sql: |
+      SELECT game_id, player_id, count(*) AS n
+      FROM raw.player_box GROUP BY game_id, player_id HAVING count(*) > 1
+
+  - name: tg_two_teams_per_game
+    category: uniqueness
+    severity: error
+    description: Every game has exactly two team rows
+    sql: |
+      SELECT game_id, count(*) AS n_teams
+      FROM raw.team_games GROUP BY game_id HAVING count(*) <> 2
+
+  - name: tg_home_away_consistent
+    category: consistency
+    severity: error
+    description: A game never has two home teams, and a game with a home team has exactly one away team
+    sql: |
+      SELECT game_id,
+             sum(CASE WHEN matchup LIKE '%vs.%' THEN 1 ELSE 0 END) AS home_rows,
+             sum(CASE WHEN matchup LIKE '%@%' THEN 1 ELSE 0 END) AS away_rows
+      FROM raw.team_games GROUP BY game_id
+      HAVING home_rows > 1 OR (home_rows = 1 AND away_rows <> 1)
+
+  - name: tg_neutral_site_games
+    category: consistency
+    severity: warn
+    description: Both teams listed as away, i.e. a neutral-site game (NBA Cup knockouts, Mexico City, Paris)
+    sql: |
+      SELECT game_id, min(game_date) AS game_date, string_agg(matchup, ' | ') AS matchups
+      FROM raw.team_games GROUP BY game_id
+      HAVING sum(CASE WHEN matchup LIKE '%vs.%' THEN 1 ELSE 0 END) = 0
+
+  - name: pb_player_on_game_team
+    category: uniqueness
+    severity: error
+    description: A player's team must be one of the two teams in that game
+    sql: |
+      SELECT p.game_id, p.player_id, p.team_abbr
+      FROM raw.player_box p
+      LEFT JOIN raw.team_games t ON t.game_id = p.game_id AND t.team_id = p.team_id
+      WHERE t.team_id IS NULL
+
+  # ---------------- Ranges ----------------
+  - name: pb_nonnegative_stats
+    category: range
+    severity: error
+    description: Counting stats are never negative
+    sql: |
+      SELECT game_id, player_id, player_name
+      FROM raw.player_box
+      WHERE least(min, fgm, fga, fg3m, fg3a, ftm, fta, oreb, dreb, reb, ast, stl, blk, tov, pf, pts) < 0
+
+  - name: pb_fouls_max_six
+    category: range
+    severity: error
+    description: A player cannot commit more than 6 personal fouls
+    sql: |
+      SELECT game_id, player_id, player_name, pf FROM raw.player_box WHERE pf > 6
+
+  - name: pb_minutes_possible
+    category: range
+    severity: warn
+    description: Player minutes fit the game length (48 + 5 per overtime, +1 for rounding)
+    sql: |
+      SELECT p.game_id, p.player_id, p.player_name, p.min, t.min AS team_min
+      FROM raw.player_box p
+      JOIN raw.team_games t ON t.game_id = p.game_id AND t.team_id = p.team_id
+      WHERE p.min > 48 + (t.min - 240) / 5 + 1
+
+  - name: tg_team_minutes_valid
+    category: range
+    severity: warn
+    description: Team minutes are 240 plus 25 per overtime period
+    sql: |
+      SELECT game_id, team_abbr, min FROM raw.team_games
+      WHERE min < 240 OR (CAST(min AS INTEGER) - 240) % 25 <> 0
+
+  - name: tg_games_per_day
+    category: volume
+    severity: warn
+    description: At most 15 games can be played on one date (30 teams)
+    sql: |
+      SELECT game_date, count(DISTINCT game_id) AS games
+      FROM raw.team_games GROUP BY game_date HAVING count(DISTINCT game_id) > 15
+
+  - name: tg_date_in_season
+    category: consistency
+    severity: warn
+    description: Game dates fall inside the season window (Sep 15 to Jul 1)
+    sql: |
+      SELECT game_id, game_date, season FROM raw.team_games
+      WHERE game_date < make_date(CAST(left(season, 4) AS INTEGER), 9, 15)
+         OR game_date > make_date(CAST(left(season, 4) AS INTEGER) + 1, 7, 1)
+
+  # ---------------- Accounting identities (player level) ----------------
+  - name: pb_made_le_attempted
+    category: identity
+    severity: error
+    description: Makes never exceed attempts (FG, 3P, FT), and 3PM never exceeds FGM
+    sql: |
+      SELECT game_id, player_id, player_name, fgm, fga, fg3m, fg3a, ftm, fta
+      FROM raw.player_box
+      WHERE fgm > fga OR fg3m > fg3a OR ftm > fta OR fg3m > fgm
+
+  - name: pb_points_formula
+    category: identity
+    severity: error
+    description: Points = 2 x FGM + 3PM + FTM
+    sql: |
+      SELECT game_id, player_id, player_name, pts, 2 * fgm + fg3m + ftm AS expected_pts
+      FROM raw.player_box WHERE pts <> 2 * fgm + fg3m + ftm
+
+  - name: pb_rebounds_sum
+    category: identity
+    severity: error
+    description: Offensive + defensive rebounds = total rebounds
+    sql: |
+      SELECT game_id, player_id, player_name, oreb, dreb, reb
+      FROM raw.player_box WHERE oreb + dreb <> reb
+
+  # ---------------- Accounting identities (game level) ----------------
+  - name: tg_one_winner
+    category: consistency
+    severity: error
+    description: Exactly one team wins each game, and it scored more points
+    sql: |
+      SELECT game_id,
+             sum(CASE WHEN wl = 'W' THEN 1 ELSE 0 END) AS winners,
+             max(CASE WHEN wl = 'W' THEN pts END) AS w_pts,
+             max(CASE WHEN wl = 'L' THEN pts END) AS l_pts
+      FROM raw.team_games GROUP BY game_id
+      HAVING winners <> 1 OR w_pts <= l_pts
+
+  - name: tg_plus_minus_mirror
+    category: identity
+    severity: error
+    description: Team plus-minus equals its point margin, and the two teams' margins cancel
+    sql: |
+      SELECT a.game_id, a.team_abbr, a.plus_minus, a.pts - b.pts AS margin
+      FROM raw.team_games a
+      JOIN raw.team_games b ON a.game_id = b.game_id AND a.team_id <> b.team_id
+      WHERE a.plus_minus <> a.pts - b.pts
+
+  # ---------------- Cross-source agreement ----------------
+  # raw.player_box and raw.team_games come from two separate API endpoints.
+  - name: xs_points_match
+    category: cross_source
+    severity: error
+    description: Sum of player points equals the team's points from the team game log
+    sql: |
+      SELECT t.game_id, t.team_abbr, t.pts AS team_pts, coalesce(sum(p.pts), 0) AS player_pts
+      FROM raw.team_games t
+      LEFT JOIN raw.player_box p ON p.game_id = t.game_id AND p.team_id = t.team_id
+      GROUP BY t.game_id, t.team_abbr, t.pts
+      HAVING coalesce(sum(p.pts), 0) <> t.pts
+
+  - name: xs_box_totals_match
+    category: cross_source
+    severity: warn
+    description: Player sums match team totals for FGM, FGA, 3PM, FTM, REB, AST; team TOV >= player TOV (team turnovers)
+    sql: |
+      SELECT t.game_id, t.team_abbr,
+             t.fgm - sum(p.fgm) AS d_fgm, t.fga - sum(p.fga) AS d_fga,
+             t.fg3m - sum(p.fg3m) AS d_fg3m, t.ftm - sum(p.ftm) AS d_ftm,
+             t.reb - sum(p.reb) AS d_reb, t.ast - sum(p.ast) AS d_ast, t.tov - sum(p.tov) AS d_tov
+      FROM raw.team_games t
+      JOIN raw.player_box p ON p.game_id = t.game_id AND p.team_id = t.team_id
+      GROUP BY t.game_id, t.team_abbr, t.fgm, t.fga, t.fg3m, t.ftm, t.reb, t.ast, t.tov
+      HAVING d_fgm <> 0 OR d_fga <> 0 OR d_fg3m <> 0 OR d_ftm <> 0 OR d_reb <> 0 OR d_ast <> 0 OR d_tov < 0
+
+  - name: xs_team_minutes_match
+    category: cross_source
+    severity: warn
+    description: Player minutes add up to team minutes (within 3 for rounding)
+    sql: |
+      SELECT t.game_id, t.team_abbr, t.min AS team_min, sum(p.min) AS player_min
+      FROM raw.team_games t
+      JOIN raw.player_box p ON p.game_id = t.game_id AND p.team_id = t.team_id
+      GROUP BY t.game_id, t.team_abbr, t.min
+      HAVING abs(sum(p.min) - t.min) > 3
+
+  - name: xs_plus_minus_five_x
+    category: cross_source
+    severity: warn
+    description: Player plus-minus sums to 5 x the team margin (five players on court)
+    sql: |
+      SELECT t.game_id, t.team_abbr, t.plus_minus AS margin, sum(p.plus_minus) AS player_pm_sum
+      FROM raw.team_games t
+      JOIN raw.player_box p ON p.game_id = t.game_id AND p.team_id = t.team_id
+      GROUP BY t.game_id, t.team_abbr, t.plus_minus
+      HAVING abs(sum(p.plus_minus) - 5 * t.plus_minus) > 5
+
+  - name: xs_games_in_both_sources
+    category: cross_source
+    severity: error
+    description: Every team-game appears in both the player box scores and the team log
+    sql: |
+      SELECT coalesce(t.game_id, p.game_id) AS game_id,
+             coalesce(t.team_id, p.team_id) AS team_id,
+             CASE WHEN t.game_id IS NULL THEN 'missing_in_team_log' ELSE 'missing_in_player_box' END AS problem
+      FROM raw.team_games t
+      FULL OUTER JOIN (SELECT DISTINCT game_id, team_id FROM raw.player_box) p
+        ON p.game_id = t.game_id AND p.team_id = t.team_id
+      WHERE t.game_id IS NULL OR p.game_id IS NULL

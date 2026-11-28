@@ -1,0 +1,16 @@
+duckdb>=1.1
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.5
+sqlglot>=25
+pyyaml>=6
+typer>=0.12
+rich>=13
+nba_api>=1.5
+google-adk>=1.0
+google-genai>=1.0
+rapidfuzz>=3
+streamlit>=1.35
+plotly>=5.20
+python-dotenv>=1.0
+pytest>=8
