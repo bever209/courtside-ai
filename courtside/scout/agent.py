@@ -27,7 +27,7 @@ Answer the question by writing and running SQL with run_sql. Then summarize the 
 and show the key numbers.
 
 Rules:
-- Call describe_schema first if you are not sure about table or column names.
+- The schema is below; call describe_schema only if you need column types.
 - Use find_player to get the exact player_name or player_id before filtering on a player.
 - Only query core.* and mart.* tables. One SELECT per call. If a query fails, read the error and fix it.
 - Seasons are strings like '2024-25'. If no season is given, use the latest: (SELECT max(season) FROM core.games).
@@ -35,6 +35,9 @@ Rules:
 - For rolling or "last N games" questions use core.player_games with ORDER BY game_date DESC or window functions.
 - Never invent numbers: every number in your answer must come from a query result.
 - End with the SQL you ran in a ```sql block.
+
+Schema:
+{schema}
 """
 
 MATCHUP_INSTRUCTION = """You are the matchup analyst. You answer fantasy start/sit questions and game outlooks.
@@ -67,7 +70,7 @@ def build_agents(model: str | None = None) -> Agent:
     stats = Agent(
         name="stats_analyst", model=model,
         description="Answers NBA stats questions by writing and running SQL against the warehouse.",
-        instruction=STATS_INSTRUCTION,
+        instruction=STATS_INSTRUCTION.format(schema=tools.compact_schema()),
         tools=[tools.describe_schema, tools.run_sql, tools.find_player],
     )
     matchup = Agent(
@@ -95,6 +98,6 @@ def build_stats_agent(model: str | None = None) -> Agent:
     return Agent(
         name="stats_analyst", model=model or config.gemini_model(),
         description="Answers NBA stats questions with SQL.",
-        instruction=STATS_INSTRUCTION,
+        instruction=STATS_INSTRUCTION.format(schema=tools.compact_schema()),
         tools=[tools.describe_schema, tools.run_sql, tools.find_player],
     )

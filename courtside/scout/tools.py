@@ -80,6 +80,22 @@ def describe_schema() -> dict:
     return {"dialect": "DuckDB", "seasons": seasons, "tables": tables}
 
 
+def compact_schema() -> str:
+    """One line per table ("table(col, col, ...): description") to embed in the agent's instructions.
+
+    Giving the model the schema up front saves a describe_schema round trip on most questions.
+    """
+    try:
+        s = describe_schema()
+    except Exception:  # warehouse not built yet
+        return "(schema unavailable: call describe_schema)"
+    lines = [f"Seasons: {', '.join(s['seasons'])}"]
+    for t, info in s["tables"].items():
+        cols = ", ".join(c.split()[0] for c in info["columns"])
+        lines.append(f"- {t}({cols}): {info['description']}")
+    return "\n".join(lines)
+
+
 def run_sql(query: str) -> dict:
     """Run ONE read-only DuckDB SELECT query against the NBA warehouse (core.* and mart.* tables).
 
