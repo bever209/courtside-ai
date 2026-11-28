@@ -31,11 +31,14 @@ SELECT t.season, t.game_id, t.game_date, t.team_id, t.team_abbr,
        (t.matchup LIKE '%@%' AND o.matchup LIKE '%@%') AS neutral_site,
        t.wl = 'W' AS won,
        t.pts, o.pts AS opp_pts, t.pts - o.pts AS margin,
-       t.min, t.fgm, t.fga, t.fg3m, t.fg3a, t.ftm, t.fta, t.oreb, t.dreb, t.reb,
+       -- both teams play the same game length; if the two team rows disagree (e.g. a team-log row
+       -- reporting 168 minutes), repair from the larger, valid value and flag the repair
+       greatest(t.min, o.min) AS min, t.min <> o.min AS min_repaired,
+       t.fgm, t.fga, t.fg3m, t.fg3a, t.ftm, t.fta, t.oreb, t.dreb, t.reb,
        t.ast, t.stl, t.blk, t.tov, t.pf,
        t.fga - t.oreb + t.tov + 0.44 * t.fta AS poss,
        o.fga - o.oreb + o.tov + 0.44 * o.fta AS opp_poss,
-       round((t.min - 240) / 25) AS overtimes
+       round((greatest(t.min, o.min) - 240) / 25) AS overtimes
 FROM raw.team_games t
 JOIN raw.team_games o ON o.game_id = t.game_id AND o.team_id <> t.team_id
 WHERE t.game_id NOT IN (SELECT game_id FROM ops.quarantine);
@@ -147,21 +150,39 @@ def build(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 AVAILABILITY_SQL = """
 CREATE OR REPLACE TABLE mart.player_value AS
-SELECT season, game_id, game_date, player_id, team_id, min,
-       pts + 0.4 * fgm - 0.7 * fga - 0.4 * (fta - ftm) + 0.7 * oreb + 0.3 * dreb
-           + stl + 0.7 * ast + 0.7 * blk - 0.4 * pf - tov AS game_score,
-       avg(pts + 0.4 * fgm - 0.7 * fga - 0.4 * (fta - ftm) + 0.7 * oreb + 0.3 * dreb
-           + stl + 0.7 * ast + 0.7 * blk - 0.4 * pf - tov) OVER w_prior AS gs_prior,
-       avg(min) OVER w_prior AS min_prior,
-       count(*) OVER w_prior AS games_prior
-FROM core.player_games
-WINDOW w_prior AS (PARTITION BY player_id, season ORDER BY game_date
+WITH gs AS (
+    SELECT season, game_id, game_date, player_id, team_id, min,
+           pts + 0.4 * fgm - 0.7 * fga - 0.4 * (fta - ftm) + 0.7 * oreb + 0.3 * dreb
+               + stl + 0.7 * ast + 0.7 * blk - 0.4 * pf - tov AS game_score
+    FROM core.player_games
+),
+prev AS (
+    -- each player's average game score in their previous season (a prior for early-season games)
+    SELECT player_id, season, avg(game_score) AS season_gs, count(*) AS season_games FROM gs GROUP BY ALL
+),
+prior AS (
+    SELECT p.player_id, p.season,
+           lag(p.season_gs) OVER (PARTITION BY p.player_id ORDER BY p.season) AS prev_gs,
+           lag(p.season_games) OVER (PARTITION BY p.player_id ORDER BY p.season) AS prev_games
+    FROM prev p
+)
+SELECT g.*,
+       sum(g.game_score) OVER w_prior AS gs_sum_prior,
+       count(*) OVER w_prior AS games_prior,
+       pr.prev_gs, coalesce(pr.prev_games, 0) AS prev_games,
+       -- shrink this season's average toward last season's (worth 8 games), so value is
+       -- informative from opening night and converges to this season as games accumulate
+       (coalesce(sum(g.game_score) OVER w_prior, 0) + 8 * pr.prev_gs)
+         / nullif(count(*) OVER w_prior + CASE WHEN pr.prev_gs IS NULL THEN 0 ELSE 8 END, 0) AS gs_prior,
+       avg(g.min) OVER w_prior AS min_prior
+FROM gs g LEFT JOIN prior pr ON pr.player_id = g.player_id AND pr.season = g.season
+WINDOW w_prior AS (PARTITION BY g.player_id, g.season ORDER BY g.game_date
                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING);
 
 CREATE OR REPLACE TABLE mart.team_availability AS
 WITH per_game AS (
     SELECT season, game_id, game_date, team_id,
-           sum(CASE WHEN games_prior >= 3 THEN gs_prior ELSE 0 END) AS avail_value
+           sum(CASE WHEN games_prior >= 3 OR (prev_gs IS NOT NULL AND prev_games >= 10) THEN gs_prior ELSE 0 END) AS avail_value
     FROM mart.player_value GROUP BY season, game_id, game_date, team_id
 ),
 roster AS (
@@ -172,7 +193,7 @@ roster AS (
         SELECT arg_max(v.gs_prior, v.game_date) AS gs
         FROM mart.player_value v
         WHERE v.team_id = pg.team_id AND v.season = pg.season AND v.game_date < pg.game_date
-              AND v.games_prior >= 3
+              AND (v.games_prior >= 3 OR (v.prev_gs IS NOT NULL AND v.prev_games >= 10))
         GROUP BY v.player_id ORDER BY gs DESC LIMIT 9
     ) top ON TRUE
     GROUP BY pg.game_id, pg.team_id

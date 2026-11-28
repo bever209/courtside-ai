@@ -27,6 +27,7 @@ CANDIDATES = {
     "all features (logistic)": (FULL, "logistic"),
     "all features (gradient boosting)": (FULL, "hgb"),
     "all features (margin model, v2)": (FULL, "margin"),
+    "all features (ensemble of v2 + logistic)": (FULL, "ensemble"),
 }
 
 
@@ -38,6 +39,9 @@ def _model(kind: str):
     if kind == "margin":
         from courtside.forecaster.model import MarginModel
         return MarginModel()
+    if kind == "ensemble":
+        from courtside.forecaster.model import EnsembleModel
+        return EnsembleModel()
     if kind == "hgb":
         return HistGradientBoostingClassifier(max_depth=3, learning_rate=0.05, max_iter=200,
                                               l2_regularization=1.0, random_state=0)
@@ -58,7 +62,7 @@ def compare(con: duckdb.DuckDBPyConnection, test_seasons=("2023-24", "2024-25"),
             if test.empty:
                 continue
             m = _model(kind)
-            m = m.fit(train[cols], train["margin"]) if kind == "margin" else m.fit(train[cols], train["home_won"])
+            m = m.fit(train[cols], train["margin"]) if kind in ("margin", "ensemble") else m.fit(train[cols], train["home_won"])
             preds.append(pd.DataFrame({"y": test["home_won"].values, "p": m.predict_proba(test[cols])[:, 1]}))
         p = pd.concat(preds)
         pp = p["p"].clip(1e-6, 1 - 1e-6)

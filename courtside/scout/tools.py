@@ -219,6 +219,26 @@ def predict_game(home_team: str, away_team: str) -> dict:
         con.close()
 
 
+def todays_games(date: str = "") -> dict:
+    """Model predictions for every game on a date's real NBA schedule (default: today).
+
+    Args:
+        date: Optional date as YYYY-MM-DD.
+    """
+    import datetime as _dt
+
+    from courtside.forecaster import slate
+
+    day = _dt.date.fromisoformat(date) if date else _dt.date.today()
+    con = _con()
+    try:
+        return {"date": day.isoformat(), "games": slate.predict(con, day)}
+    except Exception as e:
+        return {"error": f"could not load the schedule: {e}"}
+    finally:
+        con.close()
+
+
 def data_quality_summary() -> dict:
     """Latest StatGuard validation run: rules checked, failures, and quarantined games.
 

@@ -16,7 +16,14 @@ from courtside import config, db, pipeline
 
 app = typer.Typer(help="Courtside AI: agentic NBA analytics.", no_args_is_help=True)
 console = Console()
-DEFAULT_SEASONS = ["2023-24", "2024-25"]
+def _default_seasons(n: int = 4) -> list[str]:
+    import datetime as dt
+    today = dt.date.today()
+    start = today.year if today.month >= 10 else today.year - 1  # current season's start year
+    return [f"{y}-{str(y + 1)[2:]}" for y in range(start - n + 1, start + 1)]
+
+
+DEFAULT_SEASONS = _default_seasons()
 
 
 def _table(df, title: str) -> None:
@@ -106,6 +113,46 @@ def predict(home: str, away: str):
     console.print(f"[bold]{r['away']} @ {r['home']}[/bold]: home win probability {r['p_home_win']:.0%}, "
                   f"projected margin {r['projected_margin']:+.1f} "
                   f"(Elo only {r['p_elo_only']:.0%}; Elo {r['home_elo']} vs {r['away_elo']})")
+
+
+@app.command()
+def slate(date: Optional[str] = typer.Option(None, help="YYYY-MM-DD (default: today)")):
+    """Predict every game on a day's real NBA schedule."""
+    import datetime as dt
+
+    import pandas as pd
+
+    from courtside.forecaster import slate as sl
+
+    day = dt.date.fromisoformat(date) if date else dt.date.today()
+    with db.session() as con:
+        rows = sl.predict(con, day)
+        saved = sl.save_picks(con, day, rows)
+    if not rows:
+        console.print(f"No NBA games on {day}.")
+        return
+    df = pd.DataFrame(rows)
+    df["matchup"] = df["away"] + " @ " + df["home"]
+    df["pick"] = df.apply(lambda r: f"{r.favorite} {max(r.p_home_win, 1 - r.p_home_win):.0%}", axis=1)
+    df["margin"] = df["projected_margin"].map(lambda m: f"{m:+.1f}")
+    df["rest (H/A)"] = df.apply(lambda r: f"{r.home_rest_days}/{r.away_rest_days}", axis=1)
+    _table(df[["matchup", "status", "pick", "margin", "rest (H/A)"]], f"Courtside picks for {day}")
+    if saved:
+        console.print(f"Saved {saved} pre-game picks; run `courtside track` after the games to grade them.")
+
+
+@app.command()
+def track():
+    """Grade saved pre-game picks against final results (refresh data first with `courtside run-all`)."""
+    from courtside.forecaster import slate as sl
+
+    with db.session(read_only=True) as con:
+        df = sl.grade(con)
+    if df.empty:
+        console.print("No graded picks yet: run `courtside slate` before games, then refresh data after.")
+        return
+    _table(df, "Live picks: graded")
+    console.print(f"Record: [bold]{int(df.correct.sum())}-{int((~df.correct).sum())}[/bold] ({df.correct.mean():.0%})")
 
 
 @app.command()

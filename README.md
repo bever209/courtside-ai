@@ -14,38 +14,42 @@ Courtside AI is three connected projects that share one SQL warehouse:
 
 ---
 
-## Results on real NBA data (2021-22 through 2024-25 regular seasons)
+## Results on real NBA data (2021-22 through 2026-27 to date)
 
-Data: 104,640 player box-score rows and 9,840 team-game rows from two separate `stats.nba.com` endpoints.
+Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, current through November 2026) from two separate `stats.nba.com` endpoints. Finished seasons are cached; the in-progress season is always re-fetched.
 
 **StatGuard**
 
-- 21 rules over 114,480 rows: **0 errors, 3 warning types**.
-- Error injection (8 corruption types × 5 games): **100% recall (40/40), 0 false positives** across 2,450 clean games.
+- 21 rules over 150,419 rows: **0 errors**, 5 warning types.
+- Error injection (8 corruption types × 5 games): **100% recall (40/40), 0 false positives** across 6,393 clean games.
 - Real things it found in NBA data:
-  - **5 neutral-site games** where the NBA lists both teams as away: the Mexico City game (WAS–MIA), the two Paris games (IND–SAS), and the NBA Cup semifinals in Las Vegas. These were first quarantined by a strict home/away rule; they are now recognised as neutral-site games, and Elo applies no home-court advantage to them.
-  - **Team turnovers:** the team game log counts team turnovers (e.g. shot-clock violations) that no player is charged with, so team TOV exceeds the player sum in about half of games. The cross-source rule checks `team TOV ≥ player TOV` instead of equality.
-  - **3 games** where player minutes add up to 244 instead of 240, and **2 games** where player plus-minus doesn't add up to 5× the team margin. These are real inconsistencies between the NBA's own endpoints.
+  - **11 neutral-site games** where the NBA lists both teams as away: Mexico City, Paris, Berlin/London (MEM–ORL, Jan 2026) and the NBA Cup semifinals in Las Vegas. These were first quarantined by a strict home/away rule; they are now recognised as neutral-site games, and Elo applies no home-court advantage to them.
+  - **A live-season feed error:** Denver's 2026-11-14 game is logged with **168 team minutes** (a game is at least 240), while the player box score sums to 242 and the opponent's row says 240. `core.team_games` **repairs** it from the opponent's row (both teams play the same length) and flags it with `min_repaired`, instead of dropping the game.
+  - **Team turnovers:** the team log counts team turnovers (e.g. shot-clock violations) that no player is charged with, so team TOV exceeds the player sum in about half of games. The rule checks `team TOV ≥ player TOV`.
+  - **31 games** where player plus-minus doesn't sum to 5× the team margin, 28 of them in 2021–23. The NBA's older data is noticeably messier.
 
-**Game Forecaster**: every candidate is retrained weekly and scored on the *same* 2,460 games (2023-24 and 2024-25), training on all earlier games (`courtside experiment`).
+**Game Forecaster**: every candidate is retrained weekly on all earlier games and scored on the *same* test games (`courtside experiment`). 2025-26 is a true holdout: the model was designed before that season was loaded.
 
-| Model | Accuracy | Brier score | Log loss |
-| --- | --- | --- | --- |
-| **v2: margin model + availability + season-to-date rating** | **68.2%** | **0.206** | **0.598** |
-| Logistic, all features | 67.2% | 0.206 | 0.598 |
-| v1: logistic on Elo + rolling form + rest | 66.4% | 0.210 | 0.606 |
-| Gradient boosting, all features | 67.2% | 0.211 | 0.611 |
-| Elo only | 65.5% | 0.212 | 0.610 |
+| Model | 2025-26 holdout (1,230 games) | | 2023-25 (2,460 games) | | 2026-27 to date (281 games) | |
+| --- | --- | --- | --- | --- | --- | --- |
+| | Accuracy | Brier | Accuracy | Brier | Accuracy | Brier |
+| **v2: margin model + availability + season-to-date rating** | **70.0%** | **0.199** | 66.8% | **0.205** | 64.8% | 0.212 |
+| Logistic, all features | 69.5% | 0.199 | 66.8% | 0.206 | 66.6% | 0.208 |
+| v1: logistic on Elo + rolling form + rest | 68.7% | 0.205 | 66.4% | 0.210 | 65.1% | 0.210 |
+| Elo only | 68.8% | 0.205 | 65.5% | 0.212 | 66.2% | 0.212 |
+| Home team always wins | | | | | | 0.248 (all games) |
 
-What moved the needle, from v1 to v2:
+Brier score is the metric being optimised: it rewards well-calibrated probabilities. Accuracy only checks which side of 50% a pick falls on, so it moves ±1 pt from noise alone (standard error ≈ 0.9 pt on 2,460 games, ≈ 2.9 pts on 281).
 
-1. **Player availability (+1.0 pt accuracy):** each team's value is the sum of its active players' season-to-date game scores, compared with the team's healthy top-9. This captures injuries and rest (on the final day of 2024-25, several teams played with under 50% of their usual talent). Player values use only earlier games; which players suit up is treated as known at tip-off, since lineups and injury reports are public.
-2. **Predicting the margin instead of win/loss (+0.8 pt):** ridge regression on the final point margin, turned into a probability with a normal CDF. The margin carries more information than a binary result.
-3. **More history and tuned Elo:** four seasons instead of two, and home-court advantage tuned from 100 to 60 Elo points. The classic 100 overstates today's home edge (home teams win about 54%).
-4. **Gradient boosting did not beat the linear models**, which is expected with about 5,000 games and a mostly linear signal.
-5. **Tried and rejected: opponent-adjusted ratings** (weekly time-decayed ridge, with half-lives of 30, 60 and 120 days) gave no gain over v2. Elo plus season-to-date rating already carry that signal, and the remaining differences (±0.3 pts) are below the ~0.9-pt standard error on 2,460 games.
+What moved the needle:
 
-The model is well calibrated: across all 4,722 backtested games, games it gives 70–80% are won 77% of the time.
+1. **Player availability:** each team's value is the sum of its active players' game scores, compared with its healthy top-9. This captures injuries and rest (on the last day of 2024-25, several teams played with under 50% of their usual talent). Values use only earlier games; which players suit up is treated as known at tip-off, since lineups and injury reports are public.
+2. **Previous-season priors:** player values used to reset every October, so availability was noise early in a season. Each player's value now starts from last season's average (weighted as 8 games) and blends toward this season's. This cut 2026-27 Brier from 0.219 to 0.212.
+3. **Predicting the margin instead of win/loss:** ridge regression on point margin, turned into a probability with a normal CDF.
+4. **More history and tuned Elo:** six seasons, and home-court advantage tuned from 100 to 60 Elo points (home teams win about 55%).
+5. **Tried and rejected:** gradient boosting (worse Brier than the linear models with about 6,000 games), opponent-adjusted ratings (time-decayed ridge with half-lives of 30, 60 and 120 days: no gain), and a v2 + logistic ensemble (always landed between the two, within 0.002 Brier).
+
+**Live picks:** `courtside slate` predicts every game on today's real NBA schedule (ScoreboardV3), using actual rest days and back-to-backs, and saves the pre-game picks. `courtside track` grades them against final scores after the next data refresh. That makes it a forward test with no possible leakage.
 
 **Courtside Scout:** run `courtside eval` with a Gemini key to score the stats agent on the 20-question text-to-SQL benchmark (execution accuracy).
 
@@ -63,8 +67,8 @@ git clone <this repo> && cd courtside-ai
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dashboard,dev]"
 
-# Option A: real NBA data (about a minute; responses are cached in data/cache)
-courtside run-all --season 2023-24 --season 2024-25
+# Option A: real NBA data, the last four seasons including the current one (about a minute)
+courtside run-all
 
 # Option B: fully offline synthetic league
 courtside run-all --sample
@@ -92,6 +96,8 @@ courtside eval                 # text-to-SQL benchmark
 | `courtside backtest` | Walk-forward backtest vs baselines, with calibration |
 | `courtside experiment` | Compare feature sets and models on identical test games |
 | `courtside predict HOME AWAY` | Win probability for a matchup, e.g. `courtside predict BOS NYK` |
+| `courtside slate [--date D]` | Predict every game on a day's real NBA schedule and save the pre-game picks |
+| `courtside track` | Grade saved picks against final scores |
 | `courtside report [--out FILE]` | Weekly model recap (Gemini, with a template fallback) |
 | `courtside ask "..."` | Ask the multi-agent Scout |
 | `courtside eval [--limit N]` | Text-to-SQL execution accuracy |
@@ -127,7 +133,7 @@ Rules live in [`courtside/statguard/rules.yaml`](courtside/statguard/rules.yaml)
 ```
 scout_coordinator  (root agent: routes the question, writes the answer)
  ├─ stats_analyst    text-to-SQL      → describe_schema, run_sql, find_player
- ├─ matchup_analyst  start/sit, games → player_recent_form, matchup_report, predict_game
+ ├─ matchup_analyst  start/sit, games → player_recent_form, matchup_report, predict_game, todays_games
  ├─ news_scout       injuries/news    → google_search (Gemini grounding)
  └─ data_quality_summary (StatGuard results)
 ```
@@ -142,6 +148,7 @@ scout_coordinator  (root agent: routes the question, writes the answer)
 
 - **Elo:** FiveThirtyEight-style, with K = 20, home court = 60 (tuned), a margin-of-victory multiplier, 25% regression to the mean between seasons, and no home bonus at neutral sites.
 - **Features (SQL):** Elo difference, 10-game rolling offensive/defensive/net rating, season-to-date net rating (shrunk for small samples), rest days, back-to-backs, win %, and **player availability** (`mart.player_value`, `mart.team_availability`). Window frames end one game early (`... AND 1 PRECEDING`), so no game sees its own result. Tests check this.
+- **Player values** (`mart.player_value`) shrink this season's average game score toward last season's (worth 8 games), so they're informative from opening night.
 - **Main model (v2):** ridge regression on point margin, with P(home win) = Φ(margin / σ). v1 (logistic), Elo-only and home-team baselines are kept for comparison.
 - **Backtest:** walk forward one week at a time, training on all earlier games, scored with accuracy, Brier score, log loss and calibration.
 
@@ -158,7 +165,7 @@ courtside/
   scout/       agent.py, tools.py, sql_guard.py, chat.py, evaluate.py, eval_questions.yaml
 agents/courtside_scout/   ADK entry point (`adk web agents`)
 dashboard/app.py          Streamlit
-tests/                    46 tests on synthetic data (no network or API key)
+tests/                    51 tests on synthetic data (no network or API key)
 ```
 
 ## Testing
@@ -176,7 +183,7 @@ This project was built with AI pair-programming (vibe coding) for scaffolding, b
 ## Ideas for next steps
 
 - Move the warehouse to **BigQuery** and deploy Scout on **Vertex AI Agent Engine**.
-- Add an injury-report feed so availability is known before lineups are announced.
+- Add an injury-report feed so availability for upcoming games reflects who is actually out (slate picks currently assume full strength).
 - Add player positions so matchup analysis can use fantasy points allowed *by position*.
 - Schedule a daily in-season refresh with freshness checks and alerts.
 - Add play-by-play data for lineup-level analysis.

@@ -67,12 +67,13 @@ def test_margin_model_probabilities_are_monotonic():
 
 
 def test_availability_uses_only_prior_games(con):
-    # A player's first game of the season has no prior value.
+    # First game of a season: no value in a player's first season, last season's average after that.
     firsts = con.execute("""
-        SELECT gs_prior FROM mart.player_value
+        SELECT gs_prior, prev_gs FROM mart.player_value
         QUALIFY row_number() OVER (PARTITION BY player_id, season ORDER BY game_date) = 1
     """).fetchall()
-    assert all(r[0] is None for r in firsts)
+    assert all((g is None) if p is None else abs(g - p) < 1e-9 for g, p in firsts)
+    assert any(p is not None for _, p in firsts)  # the sample has two seasons, so priors exist
     share = con.execute("SELECT avg(avail_share) FROM mart.team_availability WHERE full_value IS NOT NULL").fetchone()[0]
     assert 0.5 < share < 1.3
 
