@@ -131,7 +131,67 @@ FROM core.team_games GROUP BY season, team_abbr;
 def build(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     con.execute(CORE_SQL)
     con.execute(MART_SQL)
+    con.execute(AVAILABILITY_SQL)
     counts = {}
-    for t in ["core.games", "core.team_games", "core.player_games", "mart.player_form", "mart.team_form"]:
+    for t in ["core.games", "core.team_games", "core.player_games", "mart.player_form", "mart.team_form",
+              "mart.team_availability"]:
         counts[t] = con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
     return counts
+
+
+# ---------------------------------------------------------------------------
+# Player availability: who actually suited up, weighted by how good they've been.
+# Starting lineups and injury reports are public before tip-off, so "which players
+# played" is treated as pre-game information. Each player's value uses ONLY games
+# before this one (Hollinger game score, season-to-date average).
+# ---------------------------------------------------------------------------
+AVAILABILITY_SQL = """
+CREATE OR REPLACE TABLE mart.player_value AS
+SELECT season, game_id, game_date, player_id, team_id, min,
+       pts + 0.4 * fgm - 0.7 * fga - 0.4 * (fta - ftm) + 0.7 * oreb + 0.3 * dreb
+           + stl + 0.7 * ast + 0.7 * blk - 0.4 * pf - tov AS game_score,
+       avg(pts + 0.4 * fgm - 0.7 * fga - 0.4 * (fta - ftm) + 0.7 * oreb + 0.3 * dreb
+           + stl + 0.7 * ast + 0.7 * blk - 0.4 * pf - tov) OVER w_prior AS gs_prior,
+       avg(min) OVER w_prior AS min_prior,
+       count(*) OVER w_prior AS games_prior
+FROM core.player_games
+WINDOW w_prior AS (PARTITION BY player_id, season ORDER BY game_date
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING);
+
+CREATE OR REPLACE TABLE mart.team_availability AS
+WITH per_game AS (
+    SELECT season, game_id, game_date, team_id,
+           sum(CASE WHEN games_prior >= 3 THEN gs_prior ELSE 0 END) AS avail_value
+    FROM mart.player_value GROUP BY season, game_id, game_date, team_id
+),
+roster AS (
+    -- best possible value: the team's top-9 players by prior game score as of this date
+    SELECT pg.game_id, pg.team_id, sum(gs) AS full_value
+    FROM per_game pg
+    JOIN LATERAL (
+        SELECT arg_max(v.gs_prior, v.game_date) AS gs
+        FROM mart.player_value v
+        WHERE v.team_id = pg.team_id AND v.season = pg.season AND v.game_date < pg.game_date
+              AND v.games_prior >= 3
+        GROUP BY v.player_id ORDER BY gs DESC LIMIT 9
+    ) top ON TRUE
+    GROUP BY pg.game_id, pg.team_id
+)
+SELECT p.*, r.full_value,
+       p.avail_value / nullif(r.full_value, 0) AS avail_share
+FROM per_game p LEFT JOIN roster r USING (game_id, team_id);
+
+-- Season-to-date team ratings before each game (shrunk toward 0 early in the season)
+CREATE OR REPLACE TABLE mart.team_season_form AS
+SELECT game_id, team_id,
+       count(*) OVER w AS n_prior,
+       avg(100 * pts / poss - 100 * opp_pts / opp_poss) OVER w AS net_rtg_std,
+       avg(margin) OVER w AS margin_std
+FROM core.team_games
+WINDOW w AS (PARTITION BY team_id, season ORDER BY game_date ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING);
+"""
+
+
+def build_availability(con: duckdb.DuckDBPyConnection) -> int:
+    con.execute(AVAILABILITY_SQL)
+    return con.execute("SELECT count(*) FROM mart.team_availability").fetchone()[0]

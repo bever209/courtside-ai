@@ -108,14 +108,14 @@ with tab_model:
         st.subheader("Walk-forward backtest")
         st.dataframe(summary.style.format({"accuracy": "{:.1%}", "brier": "{:.3f}"}), hide_index=True)
 
-        lg = pred[pred.model == "logistic"].copy()
+        lg = pred[pred.model == "margin_v2"].copy()
         lg["bucket"] = (lg.p_home_win * 10).clip(0, 9.999).astype(int) / 10 + 0.05
         cal = lg.groupby("bucket").agg(predicted=("p_home_win", "mean"), actual=("home_won", "mean"), games=("game_id", "count")).reset_index()
         left, right = st.columns(2)
         with left:
             fig = go.Figure()
             fig.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", name="perfect", line=dict(dash="dash", color="gray")))
-            fig.add_trace(go.Scatter(x=cal.predicted, y=cal.actual, mode="markers+lines", name="logistic",
+            fig.add_trace(go.Scatter(x=cal.predicted, y=cal.actual, mode="markers+lines", name="margin_v2 (main)",
                                      marker=dict(size=cal.games.clip(upper=400) / 15 + 5)))
             fig.update_layout(title="Calibration", xaxis_title="Predicted home win %", yaxis_title="Actual home win %")
             st.plotly_chart(fig, width="stretch")

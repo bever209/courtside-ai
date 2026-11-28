@@ -28,8 +28,8 @@ def test_elo_table_has_two_rows_per_game(con):
 def test_backtest_beats_home_baseline(con):
     res = model.backtest(con)
     m = res.metrics.set_index("model")
-    assert {"logistic", "elo", "home_baseline"} <= set(m.index)
-    assert m.loc["logistic", "brier"] < m.loc["home_baseline", "brier"]
+    assert {"margin_v2", "logistic_v1", "elo", "home_baseline"} <= set(m.index)
+    assert m.loc["margin_v2", "brier"] < m.loc["home_baseline", "brier"]
     assert con.execute("SELECT count(*) FROM ops.predictions").fetchone()[0] == len(res.predictions)
 
 
@@ -54,3 +54,34 @@ def test_weekly_report_falls_back_without_gemini(con):
     model.backtest(con)
     text = report.weekly(con)
     assert "Record" in text
+
+
+def test_margin_model_probabilities_are_monotonic():
+    import numpy as np
+    import pandas as pd
+    X = pd.DataFrame({"a": np.linspace(-10, 10, 200)})
+    y = 2 * X["a"] + np.random.default_rng(0).normal(0, 5, 200)
+    m = model.MarginModel().fit(X, y)
+    p = m.predict_proba(pd.DataFrame({"a": [-5.0, 0.0, 5.0]}))[:, 1]
+    assert p[0] < p[1] < p[2] and abs(p[1] - 0.5) < 0.1
+
+
+def test_availability_uses_only_prior_games(con):
+    # A player's first game of the season has no prior value.
+    firsts = con.execute("""
+        SELECT gs_prior FROM mart.player_value
+        QUALIFY row_number() OVER (PARTITION BY player_id, season ORDER BY game_date) = 1
+    """).fetchall()
+    assert all(r[0] is None for r in firsts)
+    share = con.execute("SELECT avg(avail_share) FROM mart.team_availability WHERE full_value IS NOT NULL").fetchone()[0]
+    assert 0.5 < share < 1.3
+
+
+def test_experiment_harness_runs(con):
+    from courtside.forecaster import experiments
+    seasons = [r[0] for r in con.execute("SELECT DISTINCT season FROM core.games ORDER BY 1").fetchall()]
+    df = experiments.compare(con, test_seasons=(seasons[-1],), candidates={
+        "elo_only": (["elo_diff"], "logistic"),
+        "v2": (experiments.FULL, "margin"),
+    })
+    assert set(df["candidate"]) == {"elo_only", "v2"} and (df["games"] > 0).all()

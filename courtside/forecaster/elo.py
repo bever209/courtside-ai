@@ -1,6 +1,7 @@
 """Team Elo ratings (FiveThirtyEight-style NBA Elo).
 
-- K = 20, home-court advantage = 100 Elo points
+- K = 20, home-court advantage = 60 Elo points (tuned; the classic 100 overstates
+  today's home edge, about 54% home wins)
 - Margin-of-victory multiplier that shrinks for expected blowouts
 - Between seasons each rating is pulled 25% back toward the mean (1505)
 """
@@ -11,7 +12,7 @@ import duckdb
 import pandas as pd
 
 K = 20.0
-HOME_ADV = 100.0
+HOME_ADV = 60.0  # tuned on 2021-23 data; 100 overstates modern NBA home court
 MEAN = 1505.0
 CARRY = 0.75
 
