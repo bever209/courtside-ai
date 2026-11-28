@@ -43,6 +43,7 @@ What moved the needle, from v1 to v2:
 2. **Predicting the margin instead of win/loss (+0.8 pt):** ridge regression on the final point margin, turned into a probability with a normal CDF. The margin carries more information than a binary result.
 3. **More history and tuned Elo:** four seasons instead of two, and home-court advantage tuned from 100 to 60 Elo points. The classic 100 overstates today's home edge (home teams win about 54%).
 4. **Gradient boosting did not beat the linear models**, which is expected with about 5,000 games and a mostly linear signal.
+5. **Tried and rejected: opponent-adjusted ratings** (weekly time-decayed ridge, with half-lives of 30, 60 and 120 days) gave no gain over v2. Elo plus season-to-date rating already carry that signal, and the remaining differences (±0.3 pts) are below the ~0.9-pt standard error on 2,460 games.
 
 The model is well calibrated: across all 4,722 backtested games, games it gives 70–80% are won 77% of the time.
 
@@ -133,6 +134,7 @@ scout_coordinator  (root agent: routes the question, writes the answer)
 
 - Specialists are wrapped as `AgentTool`s, so the coordinator can call several of them for one question. For example, start/sit combines matchup data with injury news.
 - `news_scout` is its own agent because ADK's built-in `google_search` tool can't share an agent with other tools.
+- **Fewer LLM round trips:** the stats agent's instructions include a compact schema of about 780 tokens, so most questions go straight to `run_sql` without a `describe_schema` call first.
 - **SQL guardrails ([`sql_guard.py`](courtside/scout/sql_guard.py)):** `sqlglot` parses each query and allows only one `SELECT` over `core`/`mart`. It blocks DDL/DML, `ATTACH`/`COPY`/`PRAGMA`, file-reading table functions (`read_csv`, `'file.csv'`) and `getenv`. The agent's DuckDB connection is also read-only with `enable_external_access = false`, and results are capped at 200 rows.
 - **Evaluation ([`eval_questions.yaml`](courtside/scout/eval_questions.yaml)):** 20 questions with gold SQL (lookups, aggregates, joins, window functions such as the longest win streak). Scoring is by *execution*: the agent's last successful query and the gold query are both run, and every gold column must appear in the agent's result.
 
@@ -156,7 +158,7 @@ courtside/
   scout/       agent.py, tools.py, sql_guard.py, chat.py, evaluate.py, eval_questions.yaml
 agents/courtside_scout/   ADK entry point (`adk web agents`)
 dashboard/app.py          Streamlit
-tests/                    45 tests on synthetic data (no network or API key)
+tests/                    46 tests on synthetic data (no network or API key)
 ```
 
 ## Testing
