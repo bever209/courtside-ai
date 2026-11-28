@@ -1,0 +1,141 @@
+# Text-to-SQL benchmark for the stats analyst.
+# Scoring is by EXECUTION: the agent's last successful query and the gold query
+# are both run, and every gold column must appear (same values) in the agent's result.
+# Gold queries use the latest season so the set works on any data you load.
+
+questions:
+  - id: q01
+    type: lookup
+    question: How many games are in the latest season?
+    gold: SELECT count(*) FROM core.games WHERE season = (SELECT max(season) FROM core.games)
+
+  - id: q02
+    type: aggregate
+    question: Which team has the best win percentage in the latest season?
+    gold: |
+      SELECT team_abbr FROM mart.standings WHERE season = (SELECT max(season) FROM core.games)
+      ORDER BY win_pct DESC LIMIT 1
+
+  - id: q03
+    type: aggregate
+    question: Who led the league in points per game in the latest season (minimum 20 games)? Give the player name.
+    gold: |
+      SELECT player_name FROM mart.player_season
+      WHERE season = (SELECT max(season) FROM core.games) AND games >= 20 ORDER BY pts DESC LIMIT 1
+
+  - id: q04
+    type: aggregate
+    question: Who led the league in assists per game in the latest season (minimum 20 games)? Give the player name.
+    gold: |
+      SELECT player_name FROM mart.player_season
+      WHERE season = (SELECT max(season) FROM core.games) AND games >= 20 ORDER BY ast DESC LIMIT 1
+
+  - id: q05
+    type: aggregate
+    question: List the top 5 rebounders by rebounds per game in the latest season (minimum 20 games), names only.
+    gold: |
+      SELECT player_name FROM mart.player_season
+      WHERE season = (SELECT max(season) FROM core.games) AND games >= 20 ORDER BY reb DESC LIMIT 5
+
+  - id: q06
+    type: lookup
+    question: What was the highest-scoring single game by a player in the latest season? Give the points.
+    gold: |
+      SELECT max(pts) FROM core.player_games WHERE season = (SELECT max(season) FROM core.games)
+
+  - id: q07
+    type: aggregate
+    question: What is the average total points scored per game (both teams) in the latest season, rounded to 1 decimal?
+    gold: |
+      SELECT round(avg(home_pts + away_pts), 1) FROM core.games WHERE season = (SELECT max(season) FROM core.games)
+
+  - id: q08
+    type: aggregate
+    question: What percentage of games did the home team win in the latest season, rounded to 1 decimal?
+    gold: |
+      SELECT round(100 * avg(CASE WHEN home_won THEN 1 ELSE 0 END), 1) FROM core.games
+      WHERE season = (SELECT max(season) FROM core.games)
+
+  - id: q09
+    type: join
+    question: Which team allows the most fantasy points per game to opponents in the latest season?
+    gold: |
+      SELECT defense FROM mart.defense_rankings WHERE season = (SELECT max(season) FROM core.games)
+      ORDER BY fantasy_allowed_pg DESC LIMIT 1
+
+  - id: q10
+    type: lookup
+    question: Which team currently has the highest Elo rating?
+    gold: SELECT team_abbr FROM mart.elo_latest ORDER BY elo DESC LIMIT 1
+
+  - id: q11
+    type: aggregate
+    question: How many games went to overtime in the latest season?
+    gold: |
+      SELECT count(*) FROM core.games WHERE overtimes > 0 AND season = (SELECT max(season) FROM core.games)
+
+  - id: q12
+    type: aggregate
+    question: Which player made the most total three-pointers in the latest season?
+    gold: |
+      SELECT player_name FROM core.player_games WHERE season = (SELECT max(season) FROM core.games)
+      GROUP BY player_id, player_name ORDER BY sum(fg3m) DESC LIMIT 1
+
+  - id: q13
+    type: aggregate
+    question: Which team scored the most points per game in the latest season?
+    gold: |
+      SELECT team_abbr FROM core.team_games WHERE season = (SELECT max(season) FROM core.games)
+      GROUP BY team_abbr ORDER BY avg(pts) DESC LIMIT 1
+
+  - id: q14
+    type: window
+    question: Which player had the most games with at least 30 points in the latest season?
+    gold: |
+      SELECT player_name FROM core.player_games WHERE pts >= 30 AND season = (SELECT max(season) FROM core.games)
+      GROUP BY player_id, player_name ORDER BY count(*) DESC LIMIT 1
+
+  - id: q15
+    type: aggregate
+    question: What was the largest margin of victory in any game in the latest season?
+    gold: |
+      SELECT max(abs(home_pts - away_pts)) FROM core.games WHERE season = (SELECT max(season) FROM core.games)
+
+  - id: q16
+    type: join
+    question: Which team had the most wins on the road in the latest season?
+    gold: |
+      SELECT team_abbr FROM core.team_games WHERE NOT is_home AND won AND season = (SELECT max(season) FROM core.games)
+      GROUP BY team_abbr ORDER BY count(*) DESC LIMIT 1
+
+  - id: q17
+    type: aggregate
+    question: Who had the highest average fantasy points per game in the latest season (minimum 20 games)?
+    gold: |
+      SELECT player_name FROM mart.player_season
+      WHERE season = (SELECT max(season) FROM core.games) AND games >= 20 ORDER BY fantasy_pts DESC LIMIT 1
+
+  - id: q18
+    type: lookup
+    question: How many distinct players appeared in at least one game in the latest season?
+    gold: |
+      SELECT count(DISTINCT player_id) FROM core.player_games WHERE season = (SELECT max(season) FROM core.games)
+
+  - id: q19
+    type: window
+    question: Which team had the longest winning streak in the latest season? Give the team and streak length.
+    gold: |
+      WITH g AS (
+        SELECT team_abbr, game_date, won,
+               row_number() OVER (PARTITION BY team_abbr ORDER BY game_date)
+             - row_number() OVER (PARTITION BY team_abbr, won ORDER BY game_date) AS grp
+        FROM core.team_games WHERE season = (SELECT max(season) FROM core.games)
+      )
+      SELECT team_abbr, count(*) AS streak FROM g WHERE won GROUP BY team_abbr, grp ORDER BY streak DESC LIMIT 1
+
+  - id: q20
+    type: aggregate
+    question: Among players with at least 100 three-point attempts in the latest season, who had the best three-point percentage?
+    gold: |
+      SELECT player_name FROM core.player_games WHERE season = (SELECT max(season) FROM core.games)
+      GROUP BY player_id, player_name HAVING sum(fg3a) >= 100 ORDER BY sum(fg3m) / sum(fg3a) DESC LIMIT 1
