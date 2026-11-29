@@ -18,7 +18,7 @@ Courtside AI is three connected projects that share one SQL warehouse:
 
 Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, current through November 2026) from two separate `stats.nba.com` endpoints. Finished seasons are cached; the in-progress season is always re-fetched.
 
-**StatGuard**
+**StatGuard**. 
 
 - 21 rules over 150,419 rows: **0 errors**, 5 warning types.
 - Error injection (8 corruption types × 5 games): **100% recall (40/40), 0 false positives** across 6,393 clean games.
