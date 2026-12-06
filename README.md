@@ -2,6 +2,12 @@
 
 **Agentic NBA analytics: Google ADK scouting agents, SQL data validation, and game forecasting.**
 
+**At a glance**
+
+- **Data validation:** 21 SQL rules over 150K real NBA rows caught 40/40 planted errors with 0 false positives, and found real feed errors (a 168-minute game, 11 neutral-site games).
+- **Forecasting:** 70.0% accuracy and 0.199 Brier score on a full held-out season (1,230 games), beating an Elo baseline (68.8%, 0.205).
+- **Agents:** a Google ADK multi-agent assistant with text-to-SQL behind a parsed, read-only SQL guard.
+
 Courtside AI is three connected projects that share one SQL warehouse:
 
 | Project | What it does | Built with |
@@ -18,7 +24,7 @@ Courtside AI is three connected projects that share one SQL warehouse:
 
 Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, current through November 2026) from two separate `stats.nba.com` endpoints. Finished seasons are cached; the in-progress season is always re-fetched.
 
-**StatGuard**. 
+**StatGuard:**
 
 - 21 rules over 150,419 rows: **0 errors**, 5 warning types.
 - Error injection (8 corruption types × 5 games): **100% recall (40/40), 0 false positives** across 6,393 clean games.
@@ -28,7 +34,7 @@ Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, curr
   - **Team turnovers:** the team log counts team turnovers (e.g. shot-clock violations) that no player is charged with, so team TOV exceeds the player sum in about half of games. The rule checks `team TOV ≥ player TOV`.
   - **31 games** where player plus-minus doesn't sum to 5× the team margin, 28 of them in 2021–23. The NBA's older data is noticeably messier.
 
-**Game Forecaster**: every candidate is retrained weekly on all earlier games and scored on the *same* test games (`courtside experiment`). 2025-26 is a true holdout: the model was designed before that season was loaded.
+**Game Forecaster:** every candidate is retrained weekly on all earlier games and scored on the *same* test games (`courtside experiment`). 2025-26 is a true holdout: the model was designed before that season was loaded.
 
 | Model | 2025-26 holdout (1,230 games) | | 2023-25 (2,460 games) | | 2026-27 to date (281 games) | |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -75,6 +81,8 @@ courtside run-all --sample
 
 courtside dashboard            # Streamlit dashboard
 ```
+
+The results above use six seasons. To match them, ingest them explicitly: `courtside ingest -s 2021-22 -s 2022-23 -s 2023-24 -s 2024-25 -s 2025-26 -s 2026-27`, then `courtside validate` and `courtside experiment`.
 
 To use the agents, get a free Gemini key at <https://aistudio.google.com/apikey>:
 
