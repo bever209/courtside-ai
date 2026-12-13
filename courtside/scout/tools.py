@@ -14,7 +14,7 @@ from typing import Any
 import duckdb
 from rapidfuzz import fuzz, process, utils
 
-from courtside import db
+from courtside import db, transform
 from courtside.scout import sql_guard
 
 TABLE_DOCS = {
@@ -25,7 +25,8 @@ TABLE_DOCS = {
     "core.teams": "team_id, team_abbr (e.g. BOS), team_name.",
     "mart.player_season": "Season averages per player (games, min, pts, reb, ast, stl, blk, tov, shooting %, fantasy_pts).",
     "mart.player_form": "Per player-game rolling form: pts_l5, pts_l10, reb_l10, ast_l10, fantasy_l10, pts_per36_l10, ts_pct_l10.",
-    "mart.team_form": "Per team-game form BEFORE the game: off/def/net rating over prior 10, pace, rest_days, win_pct_before.",
+    "mart.team_form": ("Per team-game form BEFORE the game: off/def/net rating and pace over the prior "
+                       f"{transform.FORM_WINDOW} games (columns keep the _l10 suffix), rest_days, win_pct_before."),
     "mart.defense_allowed": "Per game, what each defense allowed: fantasy_allowed, pts_allowed, threes_allowed, rolling l10.",
     "mart.defense_rankings": "Season view: fantasy points allowed per game by defense; softest_rank 1 = easiest matchup.",
     "mart.standings": "Season standings: games, wins, losses, win_pct, avg_margin.",
@@ -125,24 +126,78 @@ def run_sql(query: str) -> dict:
     return {"ok": True, "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated}
 
 
+# Nicknames the letters can't match (e.g. "SGA"), or where a common first name ties several players.
+# Keys are lowercase; a nickname only applies if its player is in the loaded data.
+NICKNAMES = {
+    "steph": "Stephen Curry", "chef curry": "Stephen Curry",
+    "sga": "Shai Gilgeous-Alexander", "shai": "Shai Gilgeous-Alexander",
+    "kat": "Karl-Anthony Towns", "greek freak": "Giannis Antetokounmpo",
+    "joker": "Nikola Jokić", "luka": "Luka Dončić", "king james": "LeBron James",
+    "kd": "Kevin Durant", "ad": "Anthony Davis", "ant": "Anthony Edwards", "ant man": "Anthony Edwards",
+    "wemby": "Victor Wembanyama", "jjj": "Jaren Jackson Jr.", "cp3": "Chris Paul",
+    "dame": "Damian Lillard", "pg13": "Paul George", "the beard": "James Harden",
+    "russ": "Russell Westbrook", "jimmy buckets": "Jimmy Butler III", "unicorn": "Kristaps Porziņģis",
+    "book": "Devin Booker", "spida": "Donovan Mitchell", "zo": "Zion Williamson",
+}
+TIE_GAP = 5        # fuzzy scores within this many points count as a tie
+CLEAR_LEADER = 2.0  # ...unless the leader has played at least this many times the runner-up's minutes
+
+_PLAYERS_SQL = """
+SELECT p.player_id, p.player_name, p.current_team, p.last_game, coalesce(sum(g.min), 0) AS minutes
+FROM core.players p LEFT JOIN core.player_games g USING (player_id)
+GROUP BY ALL
+"""
+
+
+def rank_candidates(candidates: list[dict], nickname: str | None = None) -> tuple[list[dict], bool]:
+    """Order fuzzy matches and decide whether the name is ambiguous.
+
+    candidates: dicts with player_name, score (0-100) and minutes (total minutes in the data).
+    Order: nickname match first, then fuzzy score, then minutes played (more established player first).
+    Ambiguous: no nickname, no exact match, and the top two are tied on score without a clear leader in minutes.
+    """
+    ranked = sorted(candidates, key=lambda c: (c["player_name"] != nickname, -c["score"], -c["minutes"]))
+    if not ranked or (nickname and ranked[0]["player_name"] == nickname) or ranked[0]["score"] >= 100:
+        return ranked, False
+    if len(ranked) < 2 or ranked[0]["score"] - ranked[1]["score"] > TIE_GAP:
+        return ranked, False
+    return ranked, ranked[0]["minutes"] < CLEAR_LEADER * ranked[1]["minutes"]
+
+
 def find_player(name: str) -> dict:
-    """Fuzzy-match a player name or nickname to player records (e.g. 'Steph' -> Stephen Curry).
+    """Match a player name or nickname to player records (e.g. 'Steph' -> Stephen Curry, 'SGA').
 
     Args:
-        name: Full or partial player name.
+        name: Full or partial player name, or a common nickname.
 
     Returns:
-        Up to 5 candidates with player_id, player_name, current_team, last_game and a match score.
+        Up to 5 candidates (player_id, player_name, current_team, last_game, minutes, score), best first,
+        and `ambiguous`: true when several players fit equally well. If ambiguous, pick using context
+        (team, the question) or ask the user which player they mean.
     """
-    players = _query("SELECT player_id, player_name, current_team, last_game FROM core.players")
+    players = _query(_PLAYERS_SQL)
     names = [p["player_name"] for p in players]
-    matches = process.extract(name, names, scorer=fuzz.WRatio, processor=utils.default_process, limit=5)
-    return {"query": name, "candidates": [{**players[i], "score": round(s)} for _, s, i in matches]}
+    matches = process.extract(name, names, scorer=fuzz.WRatio, processor=utils.default_process, limit=25)
+    cands = {players[i]["player_name"]: {**players[i], "score": round(s)} for _, s, i in matches}
+    nick = NICKNAMES.get(utils.default_process(name))
+    if nick and nick in names:
+        cands[nick] = {**players[names.index(nick)], "score": 100}
+    else:
+        nick = None
+    ranked, ambiguous = rank_candidates(list(cands.values()), nick)
+    return {"query": name, "candidates": ranked[:5], "ambiguous": ambiguous, "nickname": nick}
 
 
-def _resolve(name: str) -> dict | None:
-    c = find_player(name)["candidates"]
-    return c[0] if c and c[0]["score"] >= 70 else None
+def _resolve(name: str) -> tuple[dict | None, dict | None]:
+    """(player, None) for a confident match, else (None, error dict the agent can act on)."""
+    r = find_player(name)
+    c = r["candidates"]
+    if not c or c[0]["score"] < 70:
+        return None, {"error": f"no player found matching '{name}'"}
+    if r["ambiguous"]:
+        return None, {"error": f"'{name}' matches several players equally well; call again with the full name "
+                               "or ask the user which one they mean", "candidates": c}
+    return c[0], None
 
 
 def player_recent_form(player_name: str, last_n: int = 10) -> dict:
@@ -152,9 +207,9 @@ def player_recent_form(player_name: str, last_n: int = 10) -> dict:
         player_name: Player name (fuzzy matched).
         last_n: Number of recent games to return (default 10).
     """
-    p = _resolve(player_name)
-    if not p:
-        return {"error": f"no player found matching '{player_name}'"}
+    p, err = _resolve(player_name)
+    if err:
+        return err
     season = _query("SELECT * FROM mart.player_season WHERE player_id = ? ORDER BY season DESC LIMIT 1", [p["player_id"]])
     games = _query(
         "SELECT game_date, opp_abbr, is_home, won, min, pts, reb, ast, stl, blk, tov, fg3m, fantasy_pts "
@@ -179,9 +234,9 @@ def matchup_report(player_name: str, opponent: str) -> dict:
         player_name: Player name (fuzzy matched).
         opponent: Opponent team abbreviation, e.g. 'BOS'.
     """
-    p = _resolve(player_name)
-    if not p:
-        return {"error": f"no player found matching '{player_name}'"}
+    p, err = _resolve(player_name)
+    if err:
+        return err
     opp = opponent.upper()
     season = _query("SELECT max(season) AS s FROM core.games")[0]["s"]
     defense = _query("SELECT * FROM mart.defense_rankings WHERE season = ? AND defense = ?", [season, opp])
