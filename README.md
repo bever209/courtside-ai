@@ -205,10 +205,6 @@ pytest -q
 
 The tests cover the SQL guard (allowed and blocked queries), every StatGuard rule on clean data, error injection recall, quarantine and neutral-site handling, Elo math, leakage in rolling features and in the weekly player ratings, the data-derived availability values, the backtest beating the baseline, all agent tools (including player-name ties, nicknames and ambiguous names), the eval comparator, and the agent tree. GitHub Actions runs them on every push.
 
-## Built with AI coding tools
-
-This project was built with AI pair-programming (vibe coding) for scaffolding, boilerplate and the dashboard. The design, the validation rules and the real-data investigations were reviewed by hand. The tests and the real-data results above are the checks that the generated code does what it claims.
-
 ## Ideas for next steps
 
 - Move the warehouse to **BigQuery** and deploy Scout on **Vertex AI Agent Engine**.
