@@ -34,7 +34,7 @@ Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, curr
   - **Team turnovers:** the team log counts team turnovers (e.g. shot-clock violations) that no player is charged with, so team TOV exceeds the player sum in about half of games. The rule checks `team TOV ≥ player TOV`.
   - **31 games** where player plus-minus doesn't sum to 5× the team margin, 28 of them in 2021–23. The NBA's older data is noticeably messier.
 
-**Game Forecaster:** every candidate is retrained weekly on all earlier games and scored on the *same* test games (`courtside experiment`). 2025-26 is a true holdout: the model was designed before that season was loaded.
+**Game Forecaster:** every candidate is retrained weekly on all earlier games and scored on the *same* test games (`courtside experiment`). 2025-26 is held out: every parameter is tuned on 2021-22 to 2024-25 only, and the main model was chosen on 2023-25.
 
 | Model | 2025-26 holdout (1,230 games) | | 2023-25 (2,460 games) | | 2026-27 to date (281 games) | |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,12 +46,14 @@ Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, curr
 | Elo only | 69.0% | 0.204 | 65.3% | 0.212 | 65.5% | 0.212 |
 | Home team always wins | | | | | | 0.248 (all games) |
 
+On the holdout, logistic regression with the same features ties the main model (0.196); the margin model stays the main model because it scored best on the 2023-25 tuning seasons.
+
 Brier score is the metric being optimised: it rewards well-calibrated probabilities. Accuracy only checks which side of 50% a pick falls on, so it moves ±1 pt from noise alone (standard error ≈ 0.9 pt on 2,460 games, ≈ 2.9 pts on 281).
 
 What moved the needle:
 
 1. **Player availability:** each team's value is the sum of its active players' game scores, compared with its full healthy roster. This captures injuries and rest (on the last day of 2024-25, several teams played with under 50% of their usual talent). Values use only earlier games; which players suit up is treated as known at tip-off, since lineups and injury reports are public.
-2. **Previous-season priors:** player values used to reset every October, so availability was noise early in a season. Each player's value now starts from last season's average (worth 7.7 games, an empirical-Bayes estimate) and blends toward this season's. This cut 2026-27 Brier from 0.219 to 0.212.
+2. **Previous-season priors:** player values used to reset every October, so availability was noise early in a season. Each player's value now starts from last season's average (worth 7.7 games, an empirical-Bayes estimate) and blends toward this season's. When it was added, it cut 2026-27 Brier from 0.219 to 0.212.
 3. **Predicting the margin instead of win/loss:** ridge regression on point margin, turned into a probability with a normal CDF.
 4. **Player ridge rating (adjusted plus-minus at the game level):** a ridge regression learns every player's contribution to the point margin from who played how many minutes in each game, adjusted for teammates and opponents (`mart.player_rating`). Unlike game score, it credits defense. It is refit every week on earlier games only, and a team's pre-game strength is the sum of the ratings of the players who suit up, weighted by their recent minutes. It improved Brier in all three test periods: −0.0020 ± 0.0012 on the 2025-26 holdout, −0.0023 ± 0.0007 on 2023-25 and −0.0045 ± 0.0022 on 2026-27 (paired standard errors). Also tried in the same round, with no gain: travel distance, time zones, altitude, exponentially weighted form, Platt / t-distribution calibration, and capping blowout margins.
 5. **More history and fitted Elo:** six seasons, and Elo's K, home edge and carryover fit by maximum likelihood (home edge 45 points, not the classic 100; home teams win about 55%).
@@ -105,6 +107,7 @@ courtside eval                 # text-to-SQL benchmark
 | `courtside inject [--per-type N]` | Plant known errors in a copy of the data and report StatGuard's catch rate |
 | `courtside backtest` | Walk-forward backtest vs baselines, with calibration |
 | `courtside experiment` | Compare feature sets and models on identical test games |
+| `courtside tune` | Re-derive every model parameter from 2021-25 data and print the working (changes nothing) |
 | `courtside predict HOME AWAY` | Win probability for a matchup, e.g. `courtside predict BOS NYK` |
 | `courtside slate [--date D]` | Predict every game on a day's real NBA schedule and save the pre-game picks |
 | `courtside track` | Grade saved picks against final scores |
@@ -123,9 +126,9 @@ courtside eval                 # text-to-SQL benchmark
 | Layer | Tables | Purpose |
 | --- | --- | --- |
 | `raw` | `player_box`, `team_games` | Data exactly as ingested, from two independent endpoints |
-| `ops` | `validation_runs`, `validation_results`, `quarantine`, `predictions` | Pipeline bookkeeping |
+| `ops` | `validation_runs`, `validation_results`, `quarantine`, `predictions`, `live_picks` | Pipeline bookkeeping |
 | `core` | `games`, `team_games`, `player_games`, `players`, `teams` | Validated data: quarantined games are excluded |
-| `mart` | `player_form`, `player_season`, `team_form`, `defense_allowed`, `defense_rankings`, `standings`, `elo`, `elo_latest`, `player_rating` | Analysis-ready tables built with window functions |
+| `mart` | `player_form`, `player_season`, `team_form`, `team_season_form`, `player_value`, `team_availability`, `player_rating`, `defense_allowed`, `defense_rankings`, `standings`, `elo`, `elo_latest` | Analysis-ready tables built with window functions |
 
 ### StatGuard
 
@@ -187,11 +190,11 @@ courtside/
   config.py, db.py, llm.py, transform.py, pipeline.py, cli.py
   ingest/      nba.py (nba_api + cache), sample.py (synthetic league), common.py
   statguard/   rules.yaml, runner.py, inject.py, explain.py
-  forecaster/  elo.py, features.py, model.py, experiments.py, slate.py, tune.py, report.py
+  forecaster/  elo.py, features.py, player_rating.py, model.py, experiments.py, slate.py, tune.py, report.py
   scout/       agent.py, tools.py, sql_guard.py, chat.py, evaluate.py, eval_questions.yaml
 agents/courtside_scout/   ADK entry point (`adk web agents`)
 dashboard/app.py          Streamlit
-tests/                    51 tests on synthetic data (no network or API key)
+tests/                    57 tests on synthetic data (no network or API key)
 ```
 
 ## Testing
@@ -200,7 +203,7 @@ tests/                    51 tests on synthetic data (no network or API key)
 pytest -q
 ```
 
-The tests cover the SQL guard (allowed and blocked queries), every StatGuard rule on clean data, error injection recall, quarantine and neutral-site handling, Elo math, leakage in rolling features, the backtest beating the baseline, all agent tools, the eval comparator, and the agent tree. GitHub Actions runs them on every push.
+The tests cover the SQL guard (allowed and blocked queries), every StatGuard rule on clean data, error injection recall, quarantine and neutral-site handling, Elo math, leakage in rolling features and in the weekly player ratings, the data-derived availability values, the backtest beating the baseline, all agent tools (including player-name ties, nicknames and ambiguous names), the eval comparator, and the agent tree. GitHub Actions runs them on every push.
 
 ## Built with AI coding tools
 
