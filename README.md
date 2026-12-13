@@ -1,4 +1,4 @@
-# 🏀 Courtside AI
+#  Courtside AI
 
 **Agentic NBA analytics: Google ADK scouting agents, SQL data validation, and game forecasting.**
 
