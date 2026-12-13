@@ -19,22 +19,27 @@ from sklearn.metrics import brier_score_loss, log_loss
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from courtside import transform
 from courtside.forecaster import elo, features
 
 MIN_TRAIN_GAMES = 150
 MAIN_MODEL = "margin_v2"
+# Regularization strengths, chosen by walk-forward cross-validation on 2023-24 and 2024-25
+# (one-standard-error rule: the strongest penalty within one standard error of the best Brier).
+RIDGE_ALPHA = 100.0
+LOGIT_C = 0.1
 
 
-def make_model():
+def make_model(C: float | None = None):
     """v1: logistic regression on win/loss."""
-    return make_pipeline(StandardScaler(), LogisticRegression(C=0.5, max_iter=2000))
+    return make_pipeline(StandardScaler(), LogisticRegression(C=LOGIT_C if C is None else C, max_iter=2000))
 
 
 class MarginModel:
     """v2: predict the point margin, convert to P(home win) = Phi(margin_hat / sigma)."""
 
-    def __init__(self, alpha: float = 10.0):
-        self.reg = make_pipeline(StandardScaler(), Ridge(alpha=alpha))
+    def __init__(self, alpha: float | None = None):
+        self.reg = make_pipeline(StandardScaler(), Ridge(alpha=RIDGE_ALPHA if alpha is None else alpha))
         self.sigma = 12.0
 
     def fit(self, X, margin):
@@ -150,15 +155,23 @@ FROM recent WHERE rn <= 10 GROUP BY team_abbr
 
 
 FULL_STRENGTH_SQL = """
--- each team's top-9 players by season-to-date game score (healthy roster value)
+-- each team's top-N players by current value (the same empirical-Bayes estimate as
+-- mart.player_value, updated through the latest game): the team's healthy-roster value
 WITH latest AS (SELECT max(season) AS s FROM core.games),
 vals AS (
-    SELECT v.team_id, v.player_id, avg(v.game_score) AS gs, count(*) AS n
+    SELECT v.team_id, v.player_id, count(*) AS n, any_value(v.prev_gs) AS prev_gs,
+           any_value(v.prev_games) AS prev_games,
+           (sum(v.game_score) + CASE WHEN any_value(v.prev_gs) IS NULL THEN 0
+                                     ELSE {k} * any_value(v.prev_gs) END)
+             / (count(*) + CASE WHEN any_value(v.prev_gs) IS NULL THEN 0 ELSE {k} END) AS gs
     FROM mart.player_value v, latest WHERE v.season = latest.s GROUP BY v.team_id, v.player_id
 ),
-ranked AS (SELECT *, row_number() OVER (PARTITION BY team_id ORDER BY gs DESC) AS rk FROM vals WHERE n >= 3)
+ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY team_id ORDER BY gs DESC) AS rk FROM vals
+    WHERE n >= {min_games} OR (prev_gs IS NOT NULL AND prev_games >= {min_prev})
+)
 SELECT t.team_abbr, sum(gs) AS full_value FROM ranked JOIN core.teams t USING (team_id)
-WHERE rk <= 9 GROUP BY t.team_abbr
+WHERE rk <= {roster_size} GROUP BY t.team_abbr
 """
 
 SEASON_NET_SQL = """
@@ -175,7 +188,9 @@ class Forecaster:
         self.model = MarginModel().fit(df[features.FEATURES], df["margin"])
         self.form = con.execute(CURRENT_FORM_SQL).df().set_index("team_abbr")
         self.elos = con.execute("SELECT team_abbr, elo FROM mart.elo_latest").df().set_index("team_abbr")["elo"]
-        self.full = con.execute(FULL_STRENGTH_SQL).df().set_index("team_abbr")["full_value"]
+        self.full = con.execute(FULL_STRENGTH_SQL.format(
+            k=transform.PRIOR_GAMES, min_games=transform.MIN_GAMES, min_prev=transform.MIN_PREV_GAMES,
+            roster_size=transform.ROSTER_SIZE)).df().set_index("team_abbr")["full_value"]
         self.season = con.execute(SEASON_NET_SQL).df().set_index("team_abbr")
         self.last_game = con.execute(
             "SELECT team_abbr, max(game_date) AS d FROM core.team_games GROUP BY 1").df().set_index("team_abbr")["d"]
@@ -191,14 +206,16 @@ class Forecaster:
             if t not in self.form.index or t not in self.elos.index:
                 raise ValueError(f"unknown team abbreviation: {t}")
         h, a = self.form.loc[home], self.form.loc[away]
-        shrunk = lambda t: (float(self.season.loc[t, "net"] * self.season.loc[t, "n"] / (self.season.loc[t, "n"] + 8))
+        k = features.TEAM_SHRINK_K
+        shrunk = lambda t: (float(self.season.loc[t, "net"] * self.season.loc[t, "n"] / (self.season.loc[t, "n"] + k))
                             if t in self.season.index else 0.0)
         rh, ra = self._rest(home, game_date), self._rest(away, game_date)
         x = pd.DataFrame([{
             "elo_diff": self.elos[home] - self.elos[away] + (0 if neutral else elo.HOME_ADV),
             "net_rtg_diff": h.net_rtg - a.net_rtg, "off_rtg_diff": h.off_rtg - a.off_rtg,
             "def_rtg_diff": a.def_rtg - h.def_rtg,
-            "rest_diff": min(rh if rh is not None else 3, 4) - min(ra if ra is not None else 3, 4),
+            "rest_diff": (min(rh if rh is not None else features.REST_DEFAULT, features.REST_CAP)
+                          - min(ra if ra is not None else features.REST_DEFAULT, features.REST_CAP)),
             "home_b2b": int(rh == 1), "away_b2b": int(ra == 1),
             "win_pct_diff": (h.win_pct or 0.5) - (a.win_pct or 0.5),
             "net_rtg_std_diff": shrunk(home) - shrunk(away),

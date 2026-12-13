@@ -99,7 +99,7 @@ SELECT season, game_id, game_date, team_id, team_abbr, opp_abbr, is_home, won, p
        avg(CASE WHEN won THEN 1.0 ELSE 0.0 END) OVER w_prior AS win_pct_before,
        datediff('day', lag(game_date) OVER (PARTITION BY team_id, season ORDER BY game_date), game_date) AS rest_days
 FROM core.team_games
-WINDOW w10 AS (PARTITION BY team_id, season ORDER BY game_date ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING),
+WINDOW w10 AS (PARTITION BY team_id, season ORDER BY game_date ROWS BETWEEN __FORM_WINDOW__ PRECEDING AND 1 PRECEDING),
        w_prior AS (PARTITION BY team_id, season ORDER BY game_date ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING);
 
 -- Fantasy points each defense allows per game (for matchup analysis).
@@ -131,10 +131,41 @@ FROM core.team_games GROUP BY season, team_abbr;
 """
 
 
+# ---------------------------------------------------------------------------
+# Data-derived parameters. Estimated on 2021-22 to 2024-25 only (never the 2025-26
+# holdout); `courtside tune` re-derives every value and prints the working.
+# ---------------------------------------------------------------------------
+# Player value = Hollinger game score, with an empirical-Bayes (normal-normal) model:
+#   one game = true level + noise (variance SIGMA2); true level varies across players (TAU2_ALL),
+#   among first-year players (TAU2_NEW), and from one season to the next (TAU2_CHANGE).
+SIGMA2 = 35.0          # game-to-game variance of one player's game score
+TAU2_CHANGE = 4.1      # variance of the change in a player's true level between seasons
+TAU2_NEW = 7.4         # variance of true level among players with no previous season
+TAU2_ALL = 25.4        # variance of true level across all player-seasons
+# Last season's average counts as k games: k = SIGMA2 / (TAU2_CHANGE + SIGMA2 / 82) = 7.7
+PRIOR_GAMES = 7.7
+# A player counts once his estimate is at least 50% data (reliability n / (n + k) >= 1/2, i.e. n >= k):
+MIN_GAMES = 5          # no previous season: k = SIGMA2 / TAU2_NEW = 4.7 -> 5 games
+MIN_PREV_GAMES = 2     # last season's average as the prior: k = SIGMA2 / TAU2_ALL = 1.4 -> 2 games
+# Rolling team-form window (games), chosen by walk-forward cross-validation (one-standard-error rule).
+FORM_WINDOW = 7
+# Healthy-roster size for availability, chosen by walk-forward cross-validation: Brier keeps
+# improving up to 15 (the NBA roster limit) and is flat after, i.e. count the whole roster.
+ROSTER_SIZE = 15
+
+
+def _fill(sql: str) -> str:
+    for k, v in {"__PRIOR_GAMES__": PRIOR_GAMES, "__MIN_GAMES__": int(MIN_GAMES),
+                 "__MIN_PREV_GAMES__": int(MIN_PREV_GAMES), "__FORM_WINDOW__": int(FORM_WINDOW),
+                 "__ROSTER_SIZE__": int(ROSTER_SIZE)}.items():
+        sql = sql.replace(k, str(v))
+    return sql
+
+
 def build(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     con.execute(CORE_SQL)
-    con.execute(MART_SQL)
-    con.execute(AVAILABILITY_SQL)
+    con.execute(_fill(MART_SQL))
+    con.execute(_fill(AVAILABILITY_SQL))
     counts = {}
     for t in ["core.games", "core.team_games", "core.player_games", "mart.player_form", "mart.team_form",
               "mart.team_availability"]:
@@ -170,10 +201,10 @@ SELECT g.*,
        sum(g.game_score) OVER w_prior AS gs_sum_prior,
        count(*) OVER w_prior AS games_prior,
        pr.prev_gs, coalesce(pr.prev_games, 0) AS prev_games,
-       -- shrink this season's average toward last season's (worth 8 games), so value is
-       -- informative from opening night and converges to this season as games accumulate
-       (coalesce(sum(g.game_score) OVER w_prior, 0) + 8 * pr.prev_gs)
-         / nullif(count(*) OVER w_prior + CASE WHEN pr.prev_gs IS NULL THEN 0 ELSE 8 END, 0) AS gs_prior,
+       -- empirical-Bayes posterior mean: shrink this season's average toward last season's,
+       -- with last season worth k = __PRIOR_GAMES__ games (k = sigma^2 / prior variance)
+       (coalesce(sum(g.game_score) OVER w_prior, 0) + __PRIOR_GAMES__ * pr.prev_gs)
+         / nullif(count(*) OVER w_prior + CASE WHEN pr.prev_gs IS NULL THEN 0 ELSE __PRIOR_GAMES__ END, 0) AS gs_prior,
        avg(g.min) OVER w_prior AS min_prior
 FROM gs g LEFT JOIN prior pr ON pr.player_id = g.player_id AND pr.season = g.season
 WINDOW w_prior AS (PARTITION BY g.player_id, g.season ORDER BY g.game_date
@@ -182,19 +213,19 @@ WINDOW w_prior AS (PARTITION BY g.player_id, g.season ORDER BY g.game_date
 CREATE OR REPLACE TABLE mart.team_availability AS
 WITH per_game AS (
     SELECT season, game_id, game_date, team_id,
-           sum(CASE WHEN games_prior >= 3 OR (prev_gs IS NOT NULL AND prev_games >= 10) THEN gs_prior ELSE 0 END) AS avail_value
+           sum(CASE WHEN games_prior >= __MIN_GAMES__ OR (prev_gs IS NOT NULL AND prev_games >= __MIN_PREV_GAMES__) THEN gs_prior ELSE 0 END) AS avail_value
     FROM mart.player_value GROUP BY season, game_id, game_date, team_id
 ),
 roster AS (
-    -- best possible value: the team's top-9 players by prior game score as of this date
+    -- best possible value: the team's top-N players by prior game score as of this date
     SELECT pg.game_id, pg.team_id, sum(gs) AS full_value
     FROM per_game pg
     JOIN LATERAL (
         SELECT arg_max(v.gs_prior, v.game_date) AS gs
         FROM mart.player_value v
         WHERE v.team_id = pg.team_id AND v.season = pg.season AND v.game_date < pg.game_date
-              AND (v.games_prior >= 3 OR (v.prev_gs IS NOT NULL AND v.prev_games >= 10))
-        GROUP BY v.player_id ORDER BY gs DESC LIMIT 9
+              AND (v.games_prior >= __MIN_GAMES__ OR (v.prev_gs IS NOT NULL AND v.prev_games >= __MIN_PREV_GAMES__))
+        GROUP BY v.player_id ORDER BY gs DESC LIMIT __ROSTER_SIZE__
     ) top ON TRUE
     GROUP BY pg.game_id, pg.team_id
 )
@@ -214,5 +245,5 @@ WINDOW w AS (PARTITION BY team_id, season ORDER BY game_date ROWS BETWEEN UNBOUN
 
 
 def build_availability(con: duckdb.DuckDBPyConnection) -> int:
-    con.execute(AVAILABILITY_SQL)
+    con.execute(_fill(AVAILABILITY_SQL))
     return con.execute("SELECT count(*) FROM mart.team_availability").fetchone()[0]

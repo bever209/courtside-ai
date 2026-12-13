@@ -1,9 +1,10 @@
 """Team Elo ratings (FiveThirtyEight-style NBA Elo).
 
-- K = 20, home-court advantage = 60 Elo points (tuned; the classic 100 overstates
-  today's home edge, about 54% home wins)
-- Margin-of-victory multiplier that shrinks for expected blowouts
-- Between seasons each rating is pulled 25% back toward the mean (1505)
+- Win probability: the standard logistic Elo curve (400 points = 10:1 odds)
+- Margin-of-victory multiplier that shrinks for expected blowouts (FiveThirtyEight)
+- K, home-court advantage and the between-season carryover are fit by maximum
+  likelihood (lowest log loss of Elo's pre-game probabilities) on 2022-23 to 2024-25,
+  with 2021-22 as burn-in. The 2025-26 holdout is never used. Reproduce: `courtside tune`.
 """
 
 from __future__ import annotations
@@ -11,10 +12,11 @@ from __future__ import annotations
 import duckdb
 import pandas as pd
 
-K = 20.0
-HOME_ADV = 60.0  # tuned on 2021-23 data; 100 overstates modern NBA home court
-MEAN = 1505.0
-CARRY = 0.75
+# Maximum-likelihood fit (log loss 0.6220 vs 0.6235 for the previous K=20 / home 60 / carry 0.75).
+K = 18.0          # rating change per unit of surprise
+HOME_ADV = 45.0   # = 56.5% for evenly matched teams; home teams won 55.2% of games
+MEAN = 1505.0     # average rating (a scale convention, not a fitted value)
+CARRY = 0.60      # share of a rating kept between seasons; 40% regresses to the mean
 
 
 def expected(elo_a: float, elo_b: float) -> float:

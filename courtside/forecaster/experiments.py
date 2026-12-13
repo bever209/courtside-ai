@@ -45,7 +45,8 @@ def _model(kind: str):
     if kind == "hgb":
         return HistGradientBoostingClassifier(max_depth=3, learning_rate=0.05, max_iter=200,
                                               l2_regularization=1.0, random_state=0)
-    return make_pipeline(StandardScaler(), LogisticRegression(C=0.5, max_iter=2000))
+    from courtside.forecaster.model import make_model
+    return make_model()
 
 
 def compare(con: duckdb.DuckDBPyConnection, test_seasons=("2023-24", "2024-25"),

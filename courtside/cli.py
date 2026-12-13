@@ -104,6 +104,26 @@ def experiment():
 
 
 @app.command()
+def tune():
+    """Re-derive every forecaster parameter from 2021-22 to 2024-25 data (prints the working; edits nothing)."""
+    from courtside.forecaster import tune as t
+
+    with db.session(read_only=True) as con:
+        with console.status("Fitting Elo by maximum likelihood..."):
+            fit = t.fit_elo(con)
+        _table(fit.head(5), "Elo: K, home edge, carryover (lowest log loss)")
+        s = t.estimate_shrinkage(con)
+        console.print(f"Team rating shrinkage k = {s.team_sigma2:.1f} / {s.team_tau2:.1f} = [bold]{s.team_k:.1f}[/] games")
+        console.print(f"Player prior = {s.prior_games:.1f} games; newcomers count after {s.min_games} games; "
+                      f"previous season used after {s.min_prev_games} games")
+        _table(t.rest_effects(con), "Rest: points vs 2 days off (controlling for Elo and home court)")
+        with console.status("Walk-forward cross-validation on 2023-24 and 2024-25..."):
+            res = t.cross_validate(con, s)
+        for name, (tab, pick) in res.items():
+            _table(tab.map(lambda v: f"{v:.5f}" if isinstance(v, float) else str(v)), f"{name}: chosen = {pick}")
+
+
+@app.command()
 def predict(home: str, away: str):
     """Win probability for HOME vs AWAY, e.g. `courtside predict BOS NYK`."""
     from courtside.forecaster import model
