@@ -20,7 +20,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from courtside import transform
-from courtside.forecaster import elo, features
+from courtside.forecaster import elo, features, player_rating
 
 MIN_TRAIN_GAMES = 150
 MAIN_MODEL = "margin_v2"
@@ -192,6 +192,7 @@ class Forecaster:
             k=transform.PRIOR_GAMES, min_games=transform.MIN_GAMES, min_prev=transform.MIN_PREV_GAMES,
             roster_size=transform.ROSTER_SIZE)).df().set_index("team_abbr")["full_value"]
         self.season = con.execute(SEASON_NET_SQL).df().set_index("team_abbr")
+        self.rating = player_rating.current_strength(con, roster_size=transform.ROSTER_SIZE)
         self.last_game = con.execute(
             "SELECT team_abbr, max(game_date) AS d FROM core.team_games GROUP BY 1").df().set_index("team_abbr")["d"]
 
@@ -221,6 +222,7 @@ class Forecaster:
             "net_rtg_std_diff": shrunk(home) - shrunk(away),
             "avail_share_diff": 0.0,
             "avail_value_diff": float(self.full.get(home, 0) - self.full.get(away, 0)),
+            "player_rating_diff": float(self.rating.get(home, 0.0) - self.rating.get(away, 0.0)),
         }])[features.FEATURES]
         p = float(self.model.predict_proba(x)[0, 1])
         return {

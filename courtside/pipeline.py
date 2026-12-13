@@ -1,11 +1,11 @@
-"""End-to-end pipeline: ingest -> validate -> build core/mart -> Elo."""
+"""End-to-end pipeline: ingest -> validate -> build core/mart -> Elo -> player ratings."""
 
 from __future__ import annotations
 
 import duckdb
 
 from courtside import transform
-from courtside.forecaster import elo
+from courtside.forecaster import elo, player_rating
 from courtside.ingest import common, sample
 from courtside.statguard import runner
 
@@ -36,4 +36,5 @@ def validate_and_build(con: duckdb.DuckDBPyConnection) -> tuple[runner.RunReport
     report = runner.run(con)
     counts = transform.build(con)
     counts["mart.elo"] = elo.build(con)
+    counts["mart.player_rating"] = player_rating.build(con)
     return report, counts

@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 
 from courtside.forecaster import elo, model, report
@@ -86,3 +87,21 @@ def test_experiment_harness_runs(con):
         "v2": (experiments.FULL, "margin"),
     })
     assert set(df["candidate"]) == {"elo_only", "v2"} and (df["games"] > 0).all()
+
+
+def test_player_rating_uses_only_earlier_weeks(con, monkeypatch):
+    """Changing the results of the last week must not change any earlier pre-game strength."""
+    from courtside.forecaster import player_rating
+    before = player_rating.walk_forward(con)
+    last = con.execute("SELECT max(game_date) FROM core.games").fetchone()[0]
+    real_load = player_rating._load
+
+    def flipped(c):
+        pb = real_load(c)
+        pb.loc[pb["game_date"] == pd.Timestamp(last), "margin"] *= -1
+        return pb
+
+    monkeypatch.setattr(player_rating, "_load", flipped)
+    after = player_rating.walk_forward(con)
+    assert len(before) > 0
+    pd.testing.assert_frame_equal(before.reset_index(drop=True), after.reset_index(drop=True))

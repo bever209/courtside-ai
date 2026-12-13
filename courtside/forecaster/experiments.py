@@ -25,6 +25,7 @@ CANDIDATES = {
     "base + season-to-date rating": (BASE + ["net_rtg_std_diff"], "logistic"),
     "base + availability": (BASE + ["avail_share_diff", "avail_value_diff"], "logistic"),
     "all features (logistic)": (FULL, "logistic"),
+    "v2 without player rating": ([c for c in FULL if c != "player_rating_diff"], "margin"),
     "all features (gradient boosting)": (FULL, "hgb"),
     "all features (margin model, v2)": (FULL, "margin"),
     "all features (ensemble of v2 + logistic)": (FULL, "ensemble"),

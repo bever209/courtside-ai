@@ -6,8 +6,8 @@ Only 2021-22 to 2024-25 are used. The 2025-26 season stays a true holdout and th
 1. Elo K, home edge, carryover: maximum likelihood (lowest log loss), 2021-22 as burn-in.
 2. Shrinkage constants: empirical Bayes (normal-normal), k = within variance / between variance.
 3. Rest: regression of the final margin on rest-day levels, controlling for Elo and home court.
-4. Form window, roster size, ridge alpha, logistic C: weekly walk-forward cross-validation on
-   2023-24 and 2024-25 (trained on all earlier games), scored by Brier.
+4. Form window, roster size, player-rating penalty and half-life, ridge alpha, logistic C: weekly
+   walk-forward cross-validation on 2023-24 and 2024-25 (trained on all earlier games), scored by Brier.
 
 Run with `courtside tune`. It prints the working; it does not change any files.
 """
@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from courtside import db, transform
-from courtside.forecaster import elo, features
+from courtside.forecaster import elo, features, player_rating
 
 FIT_SEASONS = ("2021-22", "2022-23", "2023-24", "2024-25")
 CV_SEASONS = ("2023-24", "2024-25")
@@ -206,6 +206,10 @@ def cross_validate(con: duckdb.DuckDBPyConnection, shrink: Shrinkage | None = No
             elo.build(mem)
             return features.load(mem)
 
+        transform.build(mem)
+        elo.build(mem)
+        player_rating.build(mem)  # does not depend on the form window or roster size
+
         errs = {}
         for w in (5, 7, 10, 15, 20, 30):
             transform.FORM_WINDOW = w
@@ -220,7 +224,21 @@ def cross_validate(con: duckdb.DuckDBPyConnection, shrink: Shrinkage | None = No
         res["roster_size"] = _summarize("roster_size", errs, prefer="best")
         transform.ROSTER_SIZE = res["roster_size"][1]
 
-        df = frame()
+        def rating_errs(alpha, half_life):
+            out = player_rating.walk_forward(mem, alpha, half_life)  # every season, so training rows have it too
+            mem.register("_pr", out)
+            mem.execute("CREATE OR REPLACE TABLE mart.player_rating AS SELECT * FROM _pr")
+            mem.unregister("_pr")
+            return _squared_errors(features.load(mem), features.FEATURES, "margin", None)
+
+        frame()
+        res["player_rating_alpha"] = _summarize("player_rating_alpha", {
+            a: rating_errs(a, player_rating.HALF_LIFE_DAYS) for a in (0.3, 1, 3, 10, 30)}, prefer="max")
+        alpha = res["player_rating_alpha"][1]
+        res["player_rating_half_life"] = _summarize("player_rating_half_life", {
+            h: rating_errs(alpha, h) for h in (180, 365, 730, 1460)}, prefer="max")
+
+        df = features.load(mem)
         res["ridge_alpha"] = _summarize("ridge_alpha", {a: _squared_errors(df, features.FEATURES, "margin", a)
                                                         for a in (0.1, 1, 3, 10, 30, 100, 300, 1000)}, prefer="max")
         res["logit_C"] = _summarize("logit_C", {c: _squared_errors(df, features.BASE_FEATURES, "logistic", c)

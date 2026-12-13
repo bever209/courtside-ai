@@ -5,7 +5,7 @@
 **At a glance**
 
 - **Data validation:** 21 SQL rules over 150K real NBA rows caught 40/40 planted errors with 0 false positives, and found real feed errors (a 168-minute game, 11 neutral-site games).
-- **Forecasting:** 69.7% accuracy and 0.198 Brier score on a full held-out season (1,230 games), beating an Elo baseline (68.9%, 0.204). Every model parameter is derived from data (maximum likelihood, empirical Bayes, or cross-validation), never from the holdout.
+- **Forecasting:** 69.7% accuracy and 0.196 Brier score on a full held-out season (1,230 games), beating an Elo baseline (69.0%, 0.204). Every model parameter is derived from data (maximum likelihood, empirical Bayes, or cross-validation), never from the holdout.
 - **Agents:** a Google ADK multi-agent assistant with text-to-SQL behind a parsed, read-only SQL guard.
 
 Courtside AI is three connected projects that share one SQL warehouse:
@@ -39,10 +39,11 @@ Data: 137,557 player box-score rows and 12,862 team-game rows (six seasons, curr
 | Model | 2025-26 holdout (1,230 games) | | 2023-25 (2,460 games) | | 2026-27 to date (281 games) | |
 | --- | --- | --- | --- | --- | --- | --- |
 | | Accuracy | Brier | Accuracy | Brier | Accuracy | Brier |
-| **v2: margin model + availability + season-to-date rating** | **69.7%** | **0.198** | 66.9% | **0.205** | 65.5% | 0.212 |
-| Logistic, all features | 69.7% | 0.198 | 66.8% | 0.205 | 66.2% | 0.208 |
+| **v2: margin model + availability + season-to-date rating + player ridge rating** | **69.7%** | **0.196** | **67.3%** | **0.203** | 67.3% | 0.207 |
+| Logistic, all features | 70.0% | 0.196 | 67.5% | 0.203 | 67.3% | 0.204 |
+| v2 without the player ridge rating (previous main model) | 69.7% | 0.198 | 66.9% | 0.205 | 65.5% | 0.212 |
 | v1: logistic on Elo + rolling form + rest | 67.9% | 0.204 | 66.6% | 0.209 | 65.5% | 0.210 |
-| Elo only | 68.9% | 0.204 | 65.4% | 0.212 | 64.4% | 0.212 |
+| Elo only | 69.0% | 0.204 | 65.3% | 0.212 | 65.5% | 0.212 |
 | Home team always wins | | | | | | 0.248 (all games) |
 
 Brier score is the metric being optimised: it rewards well-calibrated probabilities. Accuracy only checks which side of 50% a pick falls on, so it moves ±1 pt from noise alone (standard error ≈ 0.9 pt on 2,460 games, ≈ 2.9 pts on 281).
@@ -52,8 +53,9 @@ What moved the needle:
 1. **Player availability:** each team's value is the sum of its active players' game scores, compared with its full healthy roster. This captures injuries and rest (on the last day of 2024-25, several teams played with under 50% of their usual talent). Values use only earlier games; which players suit up is treated as known at tip-off, since lineups and injury reports are public.
 2. **Previous-season priors:** player values used to reset every October, so availability was noise early in a season. Each player's value now starts from last season's average (worth 7.7 games, an empirical-Bayes estimate) and blends toward this season's. This cut 2026-27 Brier from 0.219 to 0.212.
 3. **Predicting the margin instead of win/loss:** ridge regression on point margin, turned into a probability with a normal CDF.
-4. **More history and fitted Elo:** six seasons, and Elo's K, home edge and carryover fit by maximum likelihood (home edge 45 points, not the classic 100; home teams win about 55%).
-5. **Tried and rejected:** gradient boosting (worse Brier than the linear models with about 6,000 games), opponent-adjusted ratings (time-decayed ridge with half-lives of 30, 60 and 120 days: no gain), and a v2 + logistic ensemble (always landed between the two, within 0.002 Brier).
+4. **Player ridge rating (adjusted plus-minus at the game level):** a ridge regression learns every player's contribution to the point margin from who played how many minutes in each game, adjusted for teammates and opponents (`mart.player_rating`). Unlike game score, it credits defense. It is refit every week on earlier games only, and a team's pre-game strength is the sum of the ratings of the players who suit up, weighted by their recent minutes. It improved Brier in all three test periods: −0.0020 ± 0.0012 on the 2025-26 holdout, −0.0023 ± 0.0007 on 2023-25 and −0.0045 ± 0.0022 on 2026-27 (paired standard errors). Also tried in the same round, with no gain: travel distance, time zones, altitude, exponentially weighted form, Platt / t-distribution calibration, and capping blowout margins.
+5. **More history and fitted Elo:** six seasons, and Elo's K, home edge and carryover fit by maximum likelihood (home edge 45 points, not the classic 100; home teams win about 55%).
+6. **Tried and rejected:** gradient boosting (worse Brier than the linear models with about 6,000 games), opponent-adjusted ratings (time-decayed ridge with half-lives of 30, 60 and 120 days: no gain), and a v2 + logistic ensemble (always landed between the two, within 0.002 Brier).
 
 **Live picks:** `courtside slate` predicts every game on today's real NBA schedule (ScoreboardV3), using actual rest days and back-to-backs, and saves the pre-game picks. `courtside track` grades them against final scores after the next data refresh. That makes it a forward test with no possible leakage.
 
@@ -123,7 +125,7 @@ courtside eval                 # text-to-SQL benchmark
 | `raw` | `player_box`, `team_games` | Data exactly as ingested, from two independent endpoints |
 | `ops` | `validation_runs`, `validation_results`, `quarantine`, `predictions` | Pipeline bookkeeping |
 | `core` | `games`, `team_games`, `player_games`, `players`, `teams` | Validated data: quarantined games are excluded |
-| `mart` | `player_form`, `player_season`, `team_form`, `defense_allowed`, `defense_rankings`, `standings`, `elo`, `elo_latest` | Analysis-ready tables built with window functions |
+| `mart` | `player_form`, `player_season`, `team_form`, `defense_allowed`, `defense_rankings`, `standings`, `elo`, `elo_latest`, `player_rating` | Analysis-ready tables built with window functions |
 
 ### StatGuard
 
@@ -155,7 +157,7 @@ scout_coordinator  (root agent: routes the question, writes the answer)
 ### Game Forecaster
 
 - **Elo:** FiveThirtyEight-style logistic Elo with their margin-of-victory multiplier. K = 18, home court = 45 and 40% regression to the mean between seasons are fit by maximum likelihood on 2022-25; no home bonus at neutral sites.
-- **Features (SQL):** Elo difference, 7-game rolling offensive/defensive/net rating, season-to-date net rating (shrunk for small samples), rest days, back-to-backs, win %, and **player availability** (`mart.player_value`, `mart.team_availability`). Window frames end one game early (`... AND 1 PRECEDING`), so no game sees its own result. Tests check this.
+- **Features (SQL):** Elo difference, 7-game rolling offensive/defensive/net rating, season-to-date net rating (shrunk for small samples), rest days, back-to-backs, win %, **player availability** (`mart.player_value`, `mart.team_availability`), and the **player ridge rating** of who suits up (`mart.player_rating`, refit weekly on earlier games; a test checks that changing a week's results never changes earlier ratings). Window frames end one game early (`... AND 1 PRECEDING`), so no game sees its own result. Tests check this.
 - **Player values** (`mart.player_value`) shrink this season's average game score toward last season's (worth 7.7 games), so they're informative from opening night.
 - **Main model (v2):** ridge regression on point margin, with P(home win) = Φ(margin / σ). v1 (logistic), Elo-only and home-team baselines are kept for comparison.
 - **How every parameter was chosen (`courtside tune`, fit on 2021-22 to 2024-25 only):**
@@ -168,6 +170,7 @@ scout_coordinator  (root agent: routes the question, writes the answer)
   | Minimum games to count a player | 5 (no history), 2 (prior season) | Reliability ≥ 50%: games ≥ σ² / τ² |
   | Rest cap and default | 2 days | Regression: a back-to-back costs 2.9 ± 0.4 points; 3+ days adds nothing significant |
   | Rolling-form window | 7 games | Walk-forward cross-validation on 2023-25 (lowest Brier) |
+  | Player ridge rating penalty, half-life | α = 10, 4 years | Cross-validation with the one-standard-error rule |
   | Roster size for availability | 15 | Cross-validation: improves up to the NBA roster limit, flat after |
   | Ridge α, logistic C | 100, 0.1 | Cross-validation with the one-standard-error rule (strongest penalty tied with the best) |
 

@@ -13,7 +13,7 @@ from courtside.forecaster import elo
 
 BASE_FEATURES = ["elo_diff", "net_rtg_diff", "off_rtg_diff", "def_rtg_diff",
                  "rest_diff", "home_b2b", "away_b2b", "win_pct_diff"]
-FEATURES = BASE_FEATURES + ["net_rtg_std_diff", "avail_share_diff", "avail_value_diff"]
+FEATURES = BASE_FEATURES + ["net_rtg_std_diff", "avail_share_diff", "avail_value_diff", "player_rating_diff"]
 
 # Data-derived constants (fit on 2021-22 to 2024-25 only; `courtside tune` prints the working).
 # Rest: relative to 2 days off, a back-to-back costs 2.9 +/- 0.4 points, while 3, 4 and 5+ days
@@ -40,7 +40,9 @@ SELECT g.game_id, g.game_date, g.season, g.home_team, g.away_team, g.home_won,
        coalesce(sh.net_rtg_std * sh.n_prior / (sh.n_prior + {k_team}), 0)
          - coalesce(sa.net_rtg_std * sa.n_prior / (sa.n_prior + {k_team}), 0) AS net_rtg_std_diff,
        coalesce(ah.avail_share, 1) - coalesce(aa.avail_share, 1) AS avail_share_diff,
-       coalesce(ah.avail_value, 0) - coalesce(aa.avail_value, 0) AS avail_value_diff
+       coalesce(ah.avail_value, 0) - coalesce(aa.avail_value, 0) AS avail_value_diff,
+       -- player ridge rating of who suited up (walk-forward, see player_rating.py)
+       coalesce(rh.strength, 0) - coalesce(ra.strength, 0) AS player_rating_diff
 FROM core.games g
 JOIN mart.team_form h ON h.game_id = g.game_id AND h.team_id = g.home_team_id
 JOIN mart.team_form a ON a.game_id = g.game_id AND a.team_id = g.away_team_id
@@ -50,6 +52,8 @@ LEFT JOIN mart.team_season_form sh ON sh.game_id = g.game_id AND sh.team_id = g.
 LEFT JOIN mart.team_season_form sa ON sa.game_id = g.game_id AND sa.team_id = g.away_team_id
 LEFT JOIN mart.team_availability ah ON ah.game_id = g.game_id AND ah.team_id = g.home_team_id
 LEFT JOIN mart.team_availability aa ON aa.game_id = g.game_id AND aa.team_id = g.away_team_id
+LEFT JOIN mart.player_rating rh ON rh.game_id = g.game_id AND rh.team_id = g.home_team_id
+LEFT JOIN mart.player_rating ra ON ra.game_id = g.game_id AND ra.team_id = g.away_team_id
 ORDER BY g.game_date, g.game_id
 """
 
